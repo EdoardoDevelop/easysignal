@@ -64,6 +64,14 @@ Verificato con i comandi di debug (20/12 sera): rilievo con latenza (router 8–
 download 39,7 Mbit/s, AP segnato, salvataggio con il nome scelto, ripresa sullo stesso file, pianta di prova
 e AP stimato in app e nel PDF.
 
+Prova di carico (20/12): rilievo sintetico da 300 m², 30 min, 18.000 punti, 7.150 scansioni, 25 AP.
+Dettaglio ed esportazioni ~2 s; mappa dal vivo dopo la ripresa da 61 ms a 15 ms per fotogramma
+(percorso già fatto disegnato in un'immagine, si ridisegna solo la coda; vedi `buildPathCache` in SurveyScreen.kt).
+
+**Release**: v0.2.0 pubblicata su GitHub. Chiave in `%USERPROFILE%\.easysignal\` (jks + keystore.properties),
+copia di keystore.properties in `android/` (ignorata da git). Senza quella chiave non si possono pubblicare aggiornamenti.
+L'APK di debug e quello di release hanno firme diverse: per passare dall'uno all'altro va disinstallata l'app (si perde l'archivio).
+
 **Da provare sul campo, serve l'utente:**
 - anti-salto al buio e davanti a un muro: la soglia di 25 punti va tarata guardando la pillola "punti";
 - calibrazione del passo (pillola "passo … ✓");

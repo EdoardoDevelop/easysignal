@@ -29,6 +29,7 @@ data class SurveyInfo(
     val startedAt: Long = 0,
     val linkSamples: Int = 0,
     val scanSamples: Int = 0,
+    val apCount: Int = 0,
     val version: Int = 0,
     val arMessage: String? = null,
     val arFailure: String = "",
@@ -218,6 +219,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
             startedAt = survey.startedAt,
             linkSamples = survey.link.size,
             scanSamples = survey.scan.size,
+            apCount = survey.scan.mapTo(HashSet()) { it.bssid }.size,
             version = _survey.value.version + 1,
             hasData = survey.startedAt > 0,
         )

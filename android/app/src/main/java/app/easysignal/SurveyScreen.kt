@@ -22,7 +22,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -49,6 +48,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.easysignal.position.ArPose
 import app.easysignal.position.ArTracker
+import app.easysignal.position.PathPoint
 import app.easysignal.position.PosSource
 import kotlin.math.hypot
 import kotlin.math.max
@@ -125,7 +125,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 Text(l?.let { "${it.rssi} dBm" } ?: "—", color = l?.let { rssiColor(it.rssi) } ?: SMuted, fontSize = 34.sp, fontWeight = FontWeight.Light)
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text("misure ${info.linkSamples} · AP ${info.scanSamples}", color = SInk, fontSize = 13.sp)
+                Text("misure ${info.linkSamples} · AP ${info.apCount}", color = SInk, fontSize = 13.sp)
                 Text("passi ${pos.steps}", color = SMuted, fontSize = 12.sp)
             }
         }
@@ -280,6 +280,7 @@ private fun SurveyMap(
 ) {
     // trasformazione mondo (metri) → schermo, ricalcolata a ogni disegno
     var view by remember { mutableStateOf(MapView(0f, 0f, 1f)) }
+    val pathCacheRef = remember { arrayOfNulls<PathCache>(1) }   // non è uno stato: scriverlo mentre si disegna non deve ridisegnare
     Canvas(
         modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1D31))
             .pointerInput(correcting) {
@@ -289,9 +290,11 @@ private fun SurveyMap(
         @Suppress("UNUSED_EXPRESSION") pathVersion; dataVersion // ridisegna quando cambiano
         val path = vm.engine.pathSnapshot()
         val pos = vm.engine.state.value
-        val xs = path.map { it.x } + pos.x; val ys = path.map { it.y } + pos.y
-        val minX = xs.min() - 1.5f; val maxX = xs.max() + 1.5f
-        val minY = ys.min() - 1.5f; val maxY = ys.max() + 1.5f
+        // limiti in un solo passaggio, senza liste intermedie (i rilievi lunghi hanno decine di migliaia di punti)
+        var x0 = pos.x; var x1 = pos.x; var y0 = pos.y; var y1 = pos.y
+        for (q in path) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y }
+        val minX = x0 - 1.5f; val maxX = x1 + 1.5f
+        val minY = y0 - 1.5f; val maxY = y1 + 1.5f
         val spanX = max(maxX - minX, 8f); val spanY = max(maxY - minY, 8f)
         val k = minOf(size.width / spanX, size.height / spanY)
         val cx = (minX + maxX) / 2; val cy = (minY + maxY) / 2
@@ -323,15 +326,31 @@ private fun SurveyMap(
                 alpha = 0.85f, filterQuality = FilterQuality.Low)
         }
         // percorso (tratteggio giallo dove la posizione veniva dai soli passi)
-        for (i in 1 until path.size) {
-            val a = path[i - 1]; val b = path[i]
-            if (b.t - a.t > SurveyStore.GAP_MS) continue   // ripresa: niente linea tra le due sessioni
-            drawLine(if (b.source == PosSource.STEPS) Color(0x99FACC15) else Color(0x55FFFFFF), s(a.x, a.y), s(b.x, b.y), 3f)
+        // Percorso e misure già fatti stanno in un'immagine ridisegnata solo quando cambia la vista, arriva una
+        // correzione o si attiva il calore; a ogni fotogramma si disegna solo la coda nuova. Così la mappa resta
+        // fluida anche dopo un rilievo di 30 minuti (decine di migliaia di punti).
+        val rewrite = pos.pathVersion - path.size          // cambia a ogni correzione o riscrittura del percorso
+        val heatOn = heat != null
+        var cache = pathCacheRef[0]
+        if (cache == null || cache.k != v.k || cache.ox != v.ox || cache.oy != v.oy || cache.w != size.width.toInt() ||
+            cache.h != size.height.toInt() || cache.rewrite != rewrite || cache.heatOn != heatOn ||
+            path.size < cache.pathUpto || path.size - cache.pathUpto > 400 || vm.survey.link.size - cache.linkUpto > 40
+        ) {
+            cache = buildPathCache(vm, path, v, size.width.toInt(), size.height.toInt(), rewrite, heatOn)
+            pathCacheRef[0] = cache
         }
-        // misure dell'AP connesso, posizionate per ora sul percorso
-        for (m in vm.survey.link) {
+        drawImage(cache.image)
+        // coda: dall'ultimo punto nell'immagine a oggi
+        for (i in maxOf(1, cache.pathUpto) until path.size) {
+            val pa = path[i - 1]; val pb = path[i]
+            if (pb.t - pa.t > SurveyStore.GAP_MS) continue
+            drawLine(if (pb.source == PosSource.STEPS) Color(0x99FACC15) else Color(0x55FFFFFF), s(pa.x, pa.y), s(pb.x, pb.y), 3f)
+        }
+        val link = vm.survey.link
+        for (i in cache.linkUpto until link.size) {
+            val m = link[i]
             val p = vm.engine.positionAt(m.t) ?: continue
-            if (heat != null) drawCircle(Color.White.copy(alpha = .6f), radius = 3.5f, center = s(p.x, p.y))
+            if (heatOn) drawCircle(Color.White.copy(alpha = .6f), radius = 3.5f, center = s(p.x, p.y))
             else drawCircle(Color(heatColor(m.rssi.toFloat())), radius = 9f, center = s(p.x, p.y))
         }
         // AP segnati
@@ -352,6 +371,46 @@ private fun SurveyMap(
         // scala
         drawLine(SMuted, Offset(16f, size.height - 18f), Offset(16f + k, size.height - 18f), 4f)
     }
+}
+
+private class PathCache(
+    val image: ImageBitmap, val k: Float, val ox: Float, val oy: Float, val w: Int, val h: Int,
+    val rewrite: Int, val heatOn: Boolean, val pathUpto: Int, val linkUpto: Int,
+)
+
+/** Disegna percorso e misure in un'immagine grande quanto la mappa (si salta ciò che dista meno di 2 px). */
+private fun buildPathCache(vm: MeasureViewModel, path: List<PathPoint>, v: MapView, w: Int, h: Int, rewrite: Int, heatOn: Boolean): PathCache {
+    val bmp = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(bmp)
+    val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; strokeWidth = 3f
+        strokeJoin = android.graphics.Paint.Join.ROUND; strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+    val arPath = android.graphics.Path(); val stepPath = android.graphics.Path()
+    fun sx(x: Float) = x * v.k + v.ox
+    fun sy(y: Float) = y * v.k + v.oy
+    val minStep = 2f / v.k
+    var last: PathPoint? = null
+    for (b in path) {
+        val a = last
+        val target = if (b.source == PosSource.STEPS) stepPath else arPath
+        when {
+            a == null || b.t - a.t > SurveyStore.GAP_MS -> { target.moveTo(sx(b.x), sy(b.y)); last = b }
+            b.source != a.source -> { target.moveTo(sx(a.x), sy(a.y)); target.lineTo(sx(b.x), sy(b.y)); last = b }
+            kotlin.math.abs(b.x - a.x) + kotlin.math.abs(b.y - a.y) >= minStep -> { target.lineTo(sx(b.x), sy(b.y)); last = b }
+        }
+    }
+    path.lastOrNull()?.let { b -> val a = last; if (a != null && b !== a && b.t - a.t <= SurveyStore.GAP_MS) (if (b.source == PosSource.STEPS) stepPath else arPath).lineTo(sx(b.x), sy(b.y)) }
+    pen.color = 0x55FFFFFF; c.drawPath(arPath, pen)
+    pen.color = 0x99FACC15.toInt(); c.drawPath(stepPath, pen)
+    val dot = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val link = vm.survey.link
+    for (m in link) {
+        val p = vm.engine.positionAt(m.t) ?: continue
+        if (heatOn) { dot.color = 0x99FFFFFF.toInt(); c.drawCircle(sx(p.x), sy(p.y), 3.5f, dot) }
+        else { dot.color = heatColor(m.rssi.toFloat()); c.drawCircle(sx(p.x), sy(p.y), 9f, dot) }
+    }
+    return PathCache(bmp.asImageBitmap(), v.k, v.ox, v.oy, w, h, rewrite, heatOn, path.size, link.size)
 }
 
 /** Mappa di calore pronta da disegnare: 1 pixel = 1 cella. */
