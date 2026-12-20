@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>EasySignal · Logo</title>
+<style>
+  :root { --navy:#0B1726; --ink:#E8EEF5; --muted:#8FA3B8; --card:#12233A; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI", Roboto, system-ui, sans-serif; background:#08111D; color:var(--ink); padding:48px; }
+  h1 { font-size:28px; margin:0 0 4px; }
+  h2 { font-size:18px; margin:0 0 6px; }
+  p { color:var(--muted); margin:0 0 16px; line-height:1.5; max-width:70ch; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:24px; margin-top:32px; }
+  .card { background:var(--card); border-radius:20px; padding:28px; }
+  .icon { width:160px; height:160px; display:block; margin-bottom:20px; }
+  .tag { display:inline-block; font-size:12px; padding:3px 10px; border-radius:99px; background:#34D39922; color:#34D399; margin-bottom:12px; }
+  .row { display:flex; gap:20px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+  .wordmark { font-size:40px; letter-spacing:-.5px; }
+  .wordmark b { font-weight:700; }
+  .wordmark span { font-weight:300; }
+  .light { background:#F4F7FA; color:#0B1726; border-radius:20px; padding:28px; }
+  .sizes img { display:block; }
+  .swatches { display:flex; gap:10px; flex-wrap:wrap; }
+  .sw { width:96px; font-size:12px; color:var(--muted); }
+  .sw i { display:block; height:56px; border-radius:12px; margin-bottom:6px; }
+</style>
+</head>
+<body>
+<h1>EasySignal: proposte di logo</h1>
+<p>Tre direzioni. La A è quella consigliata: un percorso a passi che arriva all'access point, con le onde colorate come la mappa di calore (verde = forte, arancio = debole). Racconta in un'icona la differenza con le altre app: la posizione segue te, non il segnale.</p>
+
+<div class="grid">
+  <div class="card">
+    <span class="tag">Consigliata</span>
+    <h2>A · Percorso</h2>
+    <img class="icon" src="logo.svg" alt="Logo A">
+    <p>Passi tratteggiati + onde a colori della mappa di calore.</p>
+  </div>
+
+  <div class="card">
+    <h2>B · Segnaposto di calore</h2>
+    <svg class="icon" viewBox="0 0 512 512">
+      <defs><linearGradient id="bgB" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#16324F"/><stop offset="1" stop-color="#0B1726"/></linearGradient>
+      <radialGradient id="heat" cx=".5" cy=".42" r=".55"><stop offset="0" stop-color="#34D399"/><stop offset=".45" stop-color="#FACC15"/><stop offset="1" stop-color="#FB923C"/></radialGradient></defs>
+      <rect width="512" height="512" rx="116" fill="url(#bgB)"/>
+      <path d="M256 448 C256 448 120 300 120 210 A136 136 0 0 1 392 210 C392 300 256 448 256 448 Z" fill="url(#heat)"/>
+      <circle cx="256" cy="210" r="46" fill="#0B1726"/>
+      <circle cx="256" cy="210" r="20" fill="#FFFFFF"/>
+    </svg>
+    <p>Un segnaposto riempito dal gradiente: "il segnale, qui". Semplice e leggibile anche piccolo.</p>
+  </div>
+
+  <div class="card">
+    <h2>C · E a tacche</h2>
+    <svg class="icon" viewBox="0 0 512 512">
+      <defs><linearGradient id="bgC" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#16324F"/><stop offset="1" stop-color="#0B1726"/></linearGradient></defs>
+      <rect width="512" height="512" rx="116" fill="url(#bgC)"/>
+      <rect x="128" y="120" width="56" height="272" rx="28" fill="#FFFFFF"/>
+      <rect x="128" y="120" width="256" height="56" rx="28" fill="#34D399"/>
+      <rect x="128" y="228" width="196" height="56" rx="28" fill="#FACC15"/>
+      <rect x="128" y="336" width="136" height="56" rx="28" fill="#FB923C"/>
+    </svg>
+    <p>La "E" di Easy (e di EasyTech) fatta di tacche del segnale che si accorciano. Più legata al marchio aziendale.</p>
+  </div>
+</div>
+
+<h2 style="margin-top:48px">Logo A con il nome</h2>
+<div class="grid">
+  <div class="card">
+    <div class="row"><img src="logo.svg" width="64" height="64" alt=""><div class="wordmark"><span>Easy</span><b>Signal</b></div></div>
+  </div>
+  <div class="light">
+    <div class="row"><img src="logo.svg" width="64" height="64" alt=""><div class="wordmark"><span>Easy</span><b>Signal</b></div></div>
+  </div>
+</div>
+
+<h2 style="margin-top:48px">Prova di leggibilità (icona app)</h2>
+<div class="row sizes">
+  <img src="logo.svg" width="192" alt=""><img src="logo.svg" width="96" alt=""><img src="logo.svg" width="48" alt=""><img src="logo.svg" width="24" alt="">
+</div>
+
+<h2 style="margin-top:48px">Colori</h2>
+<div class="swatches">
+  <div class="sw"><i style="background:#0B1726"></i>Navy #0B1726</div>
+  <div class="sw"><i style="background:#16324F"></i>Navy chiaro #16324F</div>
+  <div class="sw"><i style="background:#34D399"></i>Forte #34D399</div>
+  <div class="sw"><i style="background:#FACC15"></i>Medio #FACC15</div>
+  <div class="sw"><i style="background:#FB923C"></i>Debole #FB923C</div>
+  <div class="sw"><i style="background:#EF4444"></i>Assente #EF4444</div>
+  <div class="sw"><i style="background:#5B6B7D"></i>Non misurato #5B6B7D</div>
+</div>
+</body>
+</html>

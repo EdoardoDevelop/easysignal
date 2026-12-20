@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>EasySignal · Schermate Android</title>
+<style>
+  :root {
+    --bg:#0B1726; --surface:#12233A; --surface2:#1A2F4A; --line:#243B58;
+    --ink:#E8EEF5; --muted:#8FA3B8; --accent:#34D399; --accent-ink:#04261A;
+    --strong:#34D399; --mid:#FACC15; --weak:#FB923C; --none:#EF4444; --unknown:#5B6B7D;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#060D17; color:var(--ink); font-family:"Segoe UI", Roboto, system-ui, sans-serif; padding:40px 40px 80px; }
+  header { display:flex; gap:16px; align-items:center; margin-bottom:8px; }
+  header img { width:48px; height:48px; }
+  h1 { font-size:26px; margin:0; font-weight:600; }
+  h1 span { font-weight:300; }
+  .intro { color:var(--muted); max-width:80ch; line-height:1.55; margin:8px 0 28px; }
+  .flow { display:flex; flex-wrap:wrap; gap:36px 28px; }
+  figure { margin:0; width:360px; }
+  figcaption { margin-top:14px; font-size:13px; line-height:1.5; color:var(--muted); }
+  figcaption b { color:var(--ink); display:block; font-size:15px; margin-bottom:2px; }
+  .n { display:inline-block; width:22px; height:22px; border-radius:50%; background:var(--accent); color:var(--accent-ink); font-size:12px; font-weight:700; text-align:center; line-height:22px; margin-right:6px; }
+
+  /* telefono */
+  .phone { width:360px; height:760px; background:var(--bg); border-radius:36px; border:8px solid #1d2733; position:relative; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 20px 60px #0008; }
+  .status { height:28px; display:flex; justify-content:space-between; align-items:center; padding:0 22px; font-size:12px; color:var(--muted); flex:none; }
+  .appbar { height:56px; display:flex; align-items:center; gap:12px; padding:0 16px; flex:none; }
+  .appbar h2 { font-size:20px; font-weight:500; margin:0; flex:1; }
+  .appbar .ico { width:24px; height:24px; color:var(--muted); font-size:20px; line-height:24px; text-align:center; }
+  .content { flex:1; overflow:hidden; padding:4px 16px 16px; display:flex; flex-direction:column; gap:12px; }
+  .navbar { height:64px; display:flex; justify-content:space-around; align-items:center; border-top:1px solid var(--line); flex:none; font-size:11px; color:var(--muted); }
+  .navbar div { text-align:center; }
+  .navbar .on { color:var(--accent); }
+  .navbar i { display:block; font-style:normal; font-size:18px; }
+
+  .card { background:var(--surface); border-radius:16px; padding:14px; }
+  .card h3 { margin:0 0 4px; font-size:15px; font-weight:600; }
+  .card p, .small { margin:0; font-size:12.5px; color:var(--muted); line-height:1.45; }
+  .row { display:flex; align-items:center; gap:10px; }
+  .grow { flex:1; min-width:0; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip { font-size:12px; padding:6px 12px; border-radius:8px; border:1px solid var(--line); color:var(--ink); white-space:nowrap; }
+  .chip.on { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600; }
+  .btn { border-radius:99px; padding:12px 18px; font-size:14px; font-weight:600; text-align:center; }
+  .btn.primary { background:var(--accent); color:var(--accent-ink); }
+  .btn.tonal { background:var(--surface2); color:var(--ink); }
+  .btn.danger { background:#3A1E24; color:#FCA5A5; }
+  .fab { position:absolute; right:20px; bottom:84px; background:var(--accent); color:var(--accent-ink); border-radius:16px; padding:16px 20px; font-weight:600; font-size:14px; box-shadow:0 8px 24px #0006; }
+  .label { font-size:12px; color:var(--muted); margin:2px 0 6px; }
+  .field { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:12px; font-size:14px; }
+  .opt { border:1px solid var(--line); border-radius:14px; padding:12px; display:flex; gap:12px; align-items:flex-start; }
+  .opt.on { border-color:var(--accent); background:#34D39912; }
+  .opt .radio { width:18px; height:18px; border-radius:50%; border:2px solid var(--muted); flex:none; margin-top:2px; }
+  .opt.on .radio { border-color:var(--accent); box-shadow: inset 0 0 0 4px var(--bg); background:var(--accent); }
+  .opt b { font-size:14px; display:block; margin-bottom:2px; }
+  .check { display:flex; gap:10px; align-items:flex-start; font-size:13px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .check:last-child { border:0; }
+  .ok { color:var(--strong); } .warn { color:var(--mid); } .bad { color:var(--none); }
+  .thumb { width:56px; height:56px; border-radius:12px; flex:none; overflow:hidden; background:var(--surface2); }
+  .bars { display:flex; align-items:flex-end; gap:2px; height:14px; }
+  .bars i { width:4px; background:var(--strong); border-radius:1px; }
+  .bars i.off { background:var(--line); }
+
+  /* rilievo */
+  .map { position:relative; flex:1; border-radius:16px; overflow:hidden; background:#0E1D31; }
+  .map svg, .map canvas { position:absolute; inset:0; width:100%; height:100%; }
+  .map canvas { object-fit:cover; }
+  .hud { position:absolute; left:12px; right:12px; top:12px; display:flex; gap:8px; }
+  .pill { background:#0B1726E6; border:1px solid var(--line); border-radius:99px; padding:6px 10px; font-size:12px; display:flex; align-items:center; gap:6px; }
+  .dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
+  .big { font-size:44px; font-weight:300; letter-spacing:-1px; line-height:1; }
+  .big small { font-size:16px; color:var(--muted); margin-left:4px; }
+  .banner { border-radius:12px; padding:10px 12px; font-size:12.5px; line-height:1.4; display:flex; gap:10px; align-items:flex-start; }
+  .banner.red { background:#3A1E24; color:#FECACA; }
+  .banner.yellow { background:#3A3316; color:#FEF08A; }
+  .actions { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
+  .legend { display:flex; align-items:center; gap:8px; font-size:11px; color:var(--muted); }
+  .legend .grad { flex:1; height:8px; border-radius:4px; background:linear-gradient(90deg, var(--none), var(--weak), var(--mid), var(--strong)); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { padding:9px 4px; border-bottom:1px solid var(--line); text-align:left; }
+  th { font-size:11px; color:var(--muted); font-weight:500; }
+  td.num { text-align:right; font-variant-numeric: tabular-nums; }
+  .sheet { position:absolute; left:0; right:0; bottom:0; background:var(--surface); border-radius:24px 24px 0 0; padding:10px 16px 20px; box-shadow:0 -10px 30px #0007; }
+  .grab { width:36px; height:4px; border-radius:2px; background:var(--line); margin:0 auto 12px; }
+  section h2.sec { font-size:18px; margin:40px 0 18px; font-weight:600; border-top:1px solid #1a2636; padding-top:28px; }
+</style>
+</head>
+<body>
+<header><img src="../brand/logo.svg" alt=""><h1><span>Easy</span>Signal · schermate Android</h1></header>
+<p class="intro">Bozza delle schermate principali, nell'ordine in cui si usano. Regola di progetto, valida per ogni schermata: <b>la posizione non dipende mai dal segnale</b>. Se il Wi-Fi sparisce, il percorso continua e quel punto diventa "nessuna copertura". La pianta non è mai obbligatoria: si può aggiungere prima, durante o dopo il rilievo.</p>
+
+<section>
+<h2 class="sec">1 · Iniziare</h2>
+<div class="flow">
+
+<!-- 1 HOME -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:41</span><span>▂▄▆ 82%</span></div>
+  <div class="appbar"><img src="../brand/logo.svg" width="28" alt=""><h2>Rilievi</h2><div class="ico">⚙</div></div>
+  <div class="content">
+    <div class="card row">
+      <div class="thumb"><canvas class="heat-thumb" width="56" height="56"></canvas></div>
+      <div class="grow"><h3>Casa · piano terra</h3><p>Oggi · 214 punti · 4 AP · pianta: no</p></div>
+    </div>
+    <div class="card row">
+      <div class="thumb"><canvas class="heat-thumb" width="56" height="56" data-seed="3"></canvas></div>
+      <div class="grow"><h3>Ufficio EasyTech</h3><p>12 dic · 486 punti · 7 AP · pianta: sì</p></div>
+    </div>
+    <div class="card row">
+      <div class="thumb" style="display:grid;place-items:center;font-size:22px">🏷</div>
+      <div class="grow"><h3>Cliente Rossi · verifica</h3><p>3 dic · solo stanze · 9 stanze</p></div>
+    </div>
+    <div class="card row">
+      <div class="thumb"><canvas class="heat-thumb" width="56" height="56" data-seed="7"></canvas></div>
+      <div class="grow"><h3>Casa · dopo spostamento AP</h3><p>28 nov · confronto con "Casa · piano terra"</p></div>
+    </div>
+  </div>
+  <div class="fab">＋ Nuovo rilievo</div>
+  <div class="navbar"><div class="on"><i>◉</i>Rilievi</div><div><i>📶</i>Live</div><div><i>⇄</i>Confronta</div></div>
+</div>
+<figcaption><b><span class="n">1</span>Rilievi</b>Elenco dei rilievi con anteprima della mappa. "Live" mostra il segnale in tempo reale senza registrare; "Confronta" mette due rilievi a confronto (prima e dopo).</figcaption>
+</figure>
+
+<!-- 2 NUOVO RILIEVO -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:41</span><span>▂▄▆ 82%</span></div>
+  <div class="appbar"><div class="ico">←</div><h2>Nuovo rilievo</h2></div>
+  <div class="content">
+    <div><div class="label">Nome</div><div class="field">Casa · piano terra</div></div>
+    <div>
+      <div class="label">Come seguo la tua posizione</div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="opt on"><div class="radio"></div><div><b>Automatico (AR + passi)</b><span class="small">Usa fotocamera e sensori; tu correggi ogni tanto. Il più preciso.</span></div></div>
+        <div class="opt"><div class="radio"></div><div><b>Solo passi</b><span class="small">Fotocamera spenta: contapassi e bussola. Più deriva.</span></div></div>
+        <div class="opt"><div class="radio"></div><div><b>Solo stanze</b><span class="small">Nessuna mappa: misuri e dai un nome alla stanza.</span></div></div>
+      </div>
+    </div>
+    <div class="card row"><div class="grow"><h3>Pianta</h3><p>Facoltativa. Puoi aggiungerla anche dopo.</p></div><div class="chip">Aggiungi</div></div>
+    <div class="card row"><div class="grow"><h3>Rete</h3><p>Tutte le reti visibili · evidenzia "Casa-WiFi"</p></div><div class="ico">›</div></div>
+    <div style="flex:1"></div>
+    <div class="btn primary">Avanti</div>
+  </div>
+</div>
+<figcaption><b><span class="n">2</span>Nuovo rilievo</b>Si sceglie solo come seguire la posizione. La pianta è un'opzione secondaria e la rete evidenziata non esclude le altre: si registrano sempre tutti gli AP.</figcaption>
+</figure>
+
+<!-- 3 CONTROLLI -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:41</span><span>▂▄▆ 82%</span></div>
+  <div class="appbar"><div class="ico">←</div><h2>Prima di partire</h2></div>
+  <div class="content">
+    <div class="card">
+      <div class="check"><span class="ok">✔</span><div class="grow">Permesso posizione<div class="small">Android lo richiede per leggere le reti Wi-Fi.</div></div></div>
+      <div class="check"><span class="ok">✔</span><div class="grow">Localizzazione attiva</div></div>
+      <div class="check"><span class="warn">▲</span><div class="grow">Limitazione scansioni attiva<div class="small">Android permette solo 4 scansioni ogni 2 minuti: vedresti bene solo l'AP connesso.</div></div></div>
+      <div class="check"><span class="ok">✔</span><div class="grow">Fotocamera per AR</div></div>
+      <div class="check"><span class="ok">✔</span><div class="grow">Connesso a "Casa-WiFi" · 5 GHz</div></div>
+    </div>
+    <div class="banner yellow"><span>ⓘ</span><div><b>Come disattivarla</b><br>Impostazioni → Opzioni sviluppatore → "Limitazione scansione Wi-Fi" → spento. Si fa una volta sola.</div></div>
+    <div class="btn tonal">Apri Opzioni sviluppatore</div>
+    <div style="flex:1"></div>
+    <div class="btn primary">Inizia comunque</div>
+  </div>
+</div>
+<figcaption><b><span class="n">3</span>Prima di partire</b>Controlli automatici, con la soluzione accanto a ogni problema. Si può partire anche con la limitazione attiva: l'app lo segnala nel risultato.</figcaption>
+</figure>
+
+<!-- 4 CALIBRAZIONE -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:41</span><span>▂▄▆ 82%</span></div>
+  <div class="appbar"><div class="ico">←</div><h2>Punto di partenza</h2></div>
+  <div class="content">
+    <div class="map" style="flex:none;height:300px;background:linear-gradient(#2a3442,#1a222d)">
+      <svg viewBox="0 0 328 300">
+        <polygon points="20,300 308,300 240,150 88,150" fill="#ffffff10"/>
+        <g fill="#34D399" opacity=".9"><circle cx="110" cy="250" r="3"/><circle cx="150" cy="240" r="3"/><circle cx="190" cy="255" r="3"/><circle cx="230" cy="236" r="3"/><circle cx="130" cy="205" r="3"/><circle cx="175" cy="210" r="3"/><circle cx="215" cy="200" r="3"/><circle cx="160" cy="180" r="3"/></g>
+        <circle cx="164" cy="228" r="22" fill="none" stroke="#fff" stroke-width="3"/><circle cx="164" cy="228" r="5" fill="#fff"/>
+      </svg>
+      <div class="hud"><div class="pill"><span class="dot" style="background:var(--strong)"></span>Pavimento trovato</div></div>
+    </div>
+    <div class="card"><h3>Mettiti in un punto facile da ritrovare</h3><p>Per esempio la porta d'ingresso. Diventa il punto 0,0 e un riferimento: ripassandoci, l'app corregge da sola la deriva.</p></div>
+    <div><div class="label">Nome del riferimento</div><div class="field">Porta d'ingresso</div></div>
+    <div style="flex:1"></div>
+    <div class="btn primary">Sono qui · inizia</div>
+  </div>
+</div>
+<figcaption><b><span class="n">4</span>Punto di partenza</b>Con l'AR si inquadra il pavimento per qualche secondo. In modalità "solo passi" questa schermata chiede invece la lunghezza del passo (una tantum, contando i passi su 5 m).</figcaption>
+</figure>
+</div>
+</section>
+
+<section>
+<h2 class="sec">2 · Durante il rilievo</h2>
+<div class="flow">
+
+<!-- 5 RILIEVO -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:43</span><span>▂▄▆ 81%</span></div>
+  <div class="appbar"><div class="ico">✕</div><h2>Casa · piano terra</h2><div class="ico">⋮</div></div>
+  <div class="content">
+    <div class="row" style="align-items:flex-end">
+      <div class="grow"><div class="small">Casa-WiFi · AP Soggiorno · 5 GHz</div><div class="big">−54<small>dBm</small></div></div>
+      <div style="text-align:right"><div class="small">punti</div><div style="font-size:22px">128</div></div>
+    </div>
+    <div class="map"><svg class="trail" data-variant="live"></svg>
+      <div class="hud"><div class="pill"><span class="dot" style="background:var(--strong)"></span>AR ok</div><div class="pill">📡 scansione 2 s fa</div><div class="pill">7 AP</div></div>
+    </div>
+    <div class="actions">
+      <div class="btn tonal">⌖ Correggi</div>
+      <div class="btn tonal">🏷 Segna stanza</div>
+      <div class="btn tonal">⏸ Pausa</div>
+      <div class="btn primary">Fine</div>
+    </div>
+  </div>
+</div>
+<figcaption><b><span class="n">5</span>Rilievo in corso</b>Il percorso si disegna mentre cammini; ogni punto ha il colore del segnale misurato lì. In alto il valore in tempo reale e lo stato di tracciamento e scansioni, sempre visibile.</figcaption>
+</figure>
+
+<!-- 6 SEGNALE PERSO -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:45</span><span>▂▄▆ 81%</span></div>
+  <div class="appbar"><div class="ico">✕</div><h2>Casa · piano terra</h2><div class="ico">⋮</div></div>
+  <div class="content">
+    <div class="row" style="align-items:flex-end">
+      <div class="grow"><div class="small">Casa-WiFi · nessun AP</div><div class="big bad">—<small>nessun segnale</small></div></div>
+      <div style="text-align:right"><div class="small">punti</div><div style="font-size:22px">151</div></div>
+    </div>
+    <div class="banner red"><span>●</span><div><b>Nessuna copertura qui: lo sto registrando.</b> La tua posizione continua a essere seguita (AR + passi). Continua a camminare.</div></div>
+    <div class="map"><svg class="trail" data-variant="lost"></svg>
+      <div class="hud"><div class="pill"><span class="dot" style="background:var(--strong)"></span>AR ok</div><div class="pill">📡 scansione 1 s fa</div><div class="pill">0 AP</div></div>
+    </div>
+    <div class="actions">
+      <div class="btn tonal">⌖ Correggi</div>
+      <div class="btn tonal">🏷 Segna stanza</div>
+      <div class="btn tonal">⏸ Pausa</div>
+      <div class="btn primary">Fine</div>
+    </div>
+  </div>
+</div>
+<figcaption><b><span class="n">6</span>Segnale perso</b>Il caso in cui WiFiman falliva. Qui il rilievo non si ferma: i punti diventano rossi ("nessuna copertura") nel posto giusto, perché la posizione non dipende dal segnale.</figcaption>
+</figure>
+
+<!-- 7 TRACCIAMENTO INCERTO -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:47</span><span>▂▄▆ 80%</span></div>
+  <div class="appbar"><div class="ico">✕</div><h2>Casa · piano terra</h2><div class="ico">⋮</div></div>
+  <div class="content">
+    <div class="row" style="align-items:flex-end">
+      <div class="grow"><div class="small">Casa-WiFi · AP Camera · 2,4 GHz</div><div class="big">−71<small>dBm</small></div></div>
+      <div style="text-align:right"><div class="small">punti</div><div style="font-size:22px">173</div></div>
+    </div>
+    <div class="banner yellow"><span>▲</span><div><b>AR perso (stanza buia): uso i passi.</b> La posizione è meno precisa: correggila quando arrivi in un punto che riconosci.</div></div>
+    <div class="map"><svg class="trail" data-variant="uncertain"></svg>
+      <div class="hud"><div class="pill"><span class="dot" style="background:var(--mid)"></span>Solo passi</div><div class="pill">± 1,5 m</div></div>
+    </div>
+    <div class="actions">
+      <div class="btn primary">⌖ Correggi</div>
+      <div class="btn tonal">🏷 Segna stanza</div>
+      <div class="btn tonal">⏸ Pausa</div>
+      <div class="btn tonal">Fine</div>
+    </div>
+  </div>
+</div>
+<figcaption><b><span class="n">7</span>Tracciamento incerto</b>Se l'AR si perde, l'app passa al contapassi e lo dice. Il cerchio attorno alla posizione mostra l'incertezza; "Correggi" diventa il pulsante principale.</figcaption>
+</figure>
+
+<!-- 8 CORREGGI -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:47</span><span>▂▄▆ 80%</span></div>
+  <div class="appbar"><div class="ico">✕</div><h2>Correggi posizione</h2></div>
+  <div class="content">
+    <div class="map"><svg class="trail" data-variant="correct"></svg></div>
+    <div class="card"><h3>Trascina il punto dove sei davvero</h3><p>I punti registrati dall'ultima posizione sicura vengono ridistribuiti lungo il percorso corretto. Puoi anche scegliere un riferimento salvato.</p></div>
+    <div class="chips"><div class="chip">📍 Porta d'ingresso</div><div class="chip">📍 Scala</div><div class="chip">＋ Nuovo riferimento</div></div>
+    <div class="row" style="gap:8px"><div class="btn tonal grow">Annulla</div><div class="btn primary grow">Conferma</div></div>
+  </div>
+</div>
+<figcaption><b><span class="n">8</span>Correggi posizione</b>La correzione non sposta solo il punto attuale: raddrizza tutto il tratto dall'ultima posizione sicura, così i valori di segnale restano nel posto giusto.</figcaption>
+</figure>
+</div>
+</section>
+
+<section>
+<h2 class="sec">3 · Risultati</h2>
+<div class="flow">
+
+<!-- 9 MAPPA DI CALORE -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:52</span><span>▂▄▆ 79%</span></div>
+  <div class="appbar"><div class="ico">←</div><h2>Mappa di calore</h2><div class="ico">⇪</div></div>
+  <div class="content">
+    <div class="chips"><div class="chip on">Segnale migliore</div><div class="chip">Per AP</div><div class="chip">Banda</div><div class="chip">Sovrapposizione</div></div>
+    <div class="chips"><div class="chip on">Tutte</div><div class="chip">2,4</div><div class="chip">5</div><div class="chip">6 GHz</div></div>
+    <div class="map"><canvas class="heatmap" width="656" height="760"></canvas><svg class="aps"></svg></div>
+    <div class="legend"><span>−90</span><div class="grad"></div><span>−40 dBm</span><span style="display:flex;align-items:center;gap:4px;margin-left:6px"><i class="dot" style="background:var(--unknown)"></i>non misurato</span></div>
+    <div class="row" style="gap:8px"><div class="btn tonal grow">＋ Pianta</div><div class="btn tonal grow">Riprendi rilievo</div></div>
+  </div>
+</div>
+<figcaption><b><span class="n">9</span>Mappa di calore</b>Calcolata solo dove hai misurato: lontano dai punti resta grigia invece di inventare colori. Si filtra per segnale migliore, singolo AP, banda o sovrapposizione. "＋ Pianta" la sovrappone anche dopo.</figcaption>
+</figure>
+
+<!-- 10 ACCESS POINT -->
+<figure>
+<div class="phone">
+  <div class="status"><span>9:53</span><span>▂▄▆ 79%</span></div>
+  <div class="appbar"><div class="ico">←</div><h2>Access point</h2><div class="ico">⇅</div></div>
+  <div class="content">
+    <table>
+      <tr><th>AP / BSSID</th><th>Canale</th><th class="num">Migliore</th><th class="num">Area</th></tr>
+      <tr><td><b>AP Soggiorno</b><div class="small">5 GHz · …:3A:21</div></td><td>36 · 80 MHz</td><td class="num ok">−38</td><td class="num">62%</td></tr>
+      <tr><td><b>AP Soggiorno</b><div class="small">2,4 GHz · …:3A:20</div></td><td>6</td><td class="num ok">−34</td><td class="num">88%</td></tr>
+      <tr><td><b>AP Camera</b><div class="small">5 GHz · …:7F:41</div></td><td>149 · 80 MHz</td><td class="num ok">−41</td><td class="num">37%</td></tr>
+      <tr><td><b>AP Camera</b><div class="small">2,4 GHz · …:7F:40</div></td><td>6</td><td class="num warn">−47</td><td class="num">71%</td></tr>
+      <tr><td><b>Vicino-5G</b><div class="small">5 GHz · …:C0:12</div></td><td>36</td><td class="num weak" style="color:var(--weak)">−76</td><td class="num">9%</td></tr>
+    </table>
+    <div class="banner yellow"><span>▲</span><div><b>2 AP sullo stesso canale 6</b> (2,4 GHz) si coprono a vicenda nel 54% della casa. Valuta i canali 1 e 11.</div></div>
+    <div class="small">I nomi degli AP si danno a mano (o, più avanti, dal controller UniFi).</div>
+  </div>
+</div>
+<figcaption><b><span class="n">10</span>Access point</b>Tutti gli AP visti, con canale, segnale migliore e percentuale di area coperta. Gli avvisi suggeriscono azioni concrete (canali in conflitto, zone scoperte).</figcaption>
+</figure>
+
+<!-- 11 SOLO STANZE -->
+<figure>
+<div class="phone">
+  <div class="status"><span>10:20</span><span>▂▄▆ 74%</span></div>
+  <div class="appbar"><div class="ico">←</div><h2>Cliente Rossi · verifica</h2><div class="ico">⇪</div></div>
+  <div class="content">
+    <table>
+      <tr><th>Stanza</th><th>AP migliore</th><th class="num">dBm</th><th></th></tr>
+      <tr><td>Ingresso</td><td class="small">AP Piano terra</td><td class="num ok">−44</td><td><div class="bars"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i style="height:14px"></i></div></td></tr>
+      <tr><td>Cucina</td><td class="small">AP Piano terra</td><td class="num ok">−52</td><td><div class="bars"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="off" style="height:14px"></i></div></td></tr>
+      <tr><td>Studio</td><td class="small">AP Primo piano</td><td class="num warn">−63</td><td><div class="bars"><i style="height:4px;background:var(--mid)"></i><i style="height:7px;background:var(--mid)"></i><i class="off" style="height:10px"></i><i class="off" style="height:14px"></i></div></td></tr>
+      <tr><td>Camera</td><td class="small">AP Primo piano</td><td class="num warn">−66</td><td><div class="bars"><i style="height:4px;background:var(--mid)"></i><i style="height:7px;background:var(--mid)"></i><i class="off" style="height:10px"></i><i class="off" style="height:14px"></i></div></td></tr>
+      <tr><td>Garage</td><td class="small">—</td><td class="num bad">nessuno</td><td><div class="bars"><i class="off" style="height:4px"></i><i class="off" style="height:7px"></i><i class="off" style="height:10px"></i><i class="off" style="height:14px"></i></div></td></tr>
+    </table>
+    <div style="flex:1"></div>
+    <div class="sheet" style="position:relative;border-radius:16px">
+      <div class="small">Misura in corso · 6 s</div>
+      <div class="row"><div class="big grow">−58<small>dBm</small></div><div class="btn primary">Salva come "Bagno"</div></div>
+    </div>
+  </div>
+</div>
+<figcaption><b><span class="n">11</span>Modalità solo stanze</b>Nessuna mappa e nessun disegno: entri, misuri qualche secondo, dai un nome alla stanza. Ideale per una verifica veloce dal cliente; esportabile in PDF.</figcaption>
+</figure>
+
+<!-- 12 PIANTA DOPO -->
+<figure>
+<div class="phone">
+  <div class="status"><span>10:31</span><span>▂▄▆ 73%</span></div>
+  <div class="appbar"><div class="ico">✕</div><h2>Allinea la pianta</h2></div>
+  <div class="content">
+    <div class="map"><svg class="trail" data-variant="align"></svg></div>
+    <div class="card"><h3>Trascina, ingrandisci e ruota la pianta</h3><p>Con due dita, finché i muri combaciano con il percorso. I punti misurati non si spostano: si muove solo l'immagine.</p></div>
+    <div class="chips"><div class="chip">Opacità 60%</div><div class="chip">Blocca scala</div></div>
+    <div class="btn primary">Fatto</div>
+  </div>
+</div>
+<figcaption><b><span class="n">12</span>Pianta aggiunta dopo</b>Una foto della piantina caricata a rilievo finito si sovrappone ai punti. La pianta resta sempre un'aggiunta, mai un requisito.</figcaption>
+</figure>
+</div>
+</section>
+
+<script>
+// ---- dati finti: un percorso per una casa di ~10 x 12 m ----
+const path = [];
+(function(){
+  const legs = [[1,11],[1,6],[4,6],[4,2],[8,2],[8,6],[9.5,6],[9.5,10],[6,10],[6,8],[3,8],[3,11]];
+  for (let i=0;i<legs.length-1;i++){
+    const [x0,y0]=legs[i],[x1,y1]=legs[i+1];
+    const d=Math.hypot(x1-x0,y1-y0), n=Math.max(2,Math.round(d/0.6));
+    for(let k=0;k<n;k++){ const t=k/n; path.push([x0+(x1-x0)*t + (Math.sin(path.length*1.7)*0.08), y0+(y1-y0)*t]); }
+  }
+})();
+const APS = [[3.2,7.2],[8.6,3.2]];
+function rssiAt(x,y){
+  let best=-100;
+  for(const [ax,ay] of APS){ const d=Math.max(0.5,Math.hypot(x-ax,y-ay)); best=Math.max(best,-36-22*Math.log10(d)*1.6); }
+  if (x>8.9 && y>7) best=-100; // "garage": nessuna copertura
+  return best;
+}
+function color(r){
+  if (r<=-92) return '#EF4444';
+  const t=Math.min(1,Math.max(0,(r+90)/50));
+  const stops=[[239,68,68],[251,146,60],[250,204,21],[52,211,153]];
+  const p=t*(stops.length-1), i=Math.min(stops.length-2,Math.floor(p)), f=p-i;
+  const c=stops[i].map((v,j)=>Math.round(v+(stops[i+1][j]-v)*f));
+  return `rgb(${c})`;
+}
+const W=328, H=380, M=10; // vista in px, margine
+const sx=x=>M+x*(W-2*M)/10.5, sy=y=>M+y*(H-2*M)/12;
+
+function grid(){
+  let g='';
+  for(let x=0;x<=10;x++) g+=`<line x1="${sx(x)}" y1="${M}" x2="${sx(x)}" y2="${H-M}" stroke="#ffffff0d"/>`;
+  for(let y=0;y<=12;y++) g+=`<line x1="${M}" y1="${sy(y)}" x2="${W-M}" y2="${sy(y)}" stroke="#ffffff0d"/>`;
+  g+=`<text x="${sx(0)+4}" y="${H-M-4}" fill="#8FA3B8" font-size="10">1 m</text>`;
+  return g;
+}
+function plan(opacity){
+  return `<g fill="none" stroke="#cbd5e1" stroke-opacity="${opacity}" stroke-width="3" transform="rotate(-4 164 190) translate(6 -4)">
+    <rect x="${sx(0)}" y="${sy(1)}" width="${sx(10.3)-sx(0)}" height="${sy(11.8)-sy(1)}"/>
+    <line x1="${sx(5)}" y1="${sy(1)}" x2="${sx(5)}" y2="${sy(5)}"/><line x1="${sx(0)}" y1="${sy(7)}" x2="${sx(4)}" y2="${sy(7)}"/>
+    <line x1="${sx(5)}" y1="${sy(7)}" x2="${sx(10.3)}" y2="${sy(7)}"/><line x1="${sx(8.9)}" y1="${sy(7)}" x2="${sx(8.9)}" y2="${sy(11.8)}"/></g>`;
+}
+document.querySelectorAll('svg.trail').forEach(svg=>{
+  const v=svg.dataset.variant;
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`); svg.setAttribute('preserveAspectRatio','xMidYMid slice');
+  let end = {live:70, lost:118, uncertain:140, correct:140, align:path.length}[v];
+  let s=grid();
+  if(v==='align') s+=plan(.6);
+  const pts=path.slice(0,end);
+  // percorso
+  s+=`<polyline fill="none" stroke="#ffffff22" stroke-width="2" points="${pts.map(p=>sx(p[0])+','+sy(p[1])).join(' ')}"/>`;
+  pts.forEach((p,i)=>{
+    let r=rssiAt(p[0],p[1]);
+    if(v==='lost' && i>104) r=-100;
+    const ox = (v==='correct' && i>118) ? (i-118)*0.9 : 0;
+    s+=`<circle cx="${sx(p[0])+ox}" cy="${sy(p[1])-ox*0.4}" r="4" fill="${color(r)}" ${ox? 'opacity=".35"':''}/>`;
+  });
+  const last=pts[pts.length-1], X=sx(last[0]), Y=sy(last[1]);
+  if(v==='correct'){
+    const ox=(end-118)*0.9;
+    s+=`<line x1="${X+ox}" y1="${Y-ox*0.4}" x2="${X}" y2="${Y}" stroke="#fff" stroke-dasharray="4 4"/>`;
+    s+=`<circle cx="${X+ox}" cy="${Y-ox*0.4}" r="8" fill="none" stroke="#8FA3B8" stroke-width="2" stroke-dasharray="3 3"/>`;
+    s+=`<circle cx="${X}" cy="${Y}" r="16" fill="#34D39933" stroke="#34D399" stroke-width="2"/><circle cx="${X}" cy="${Y}" r="7" fill="#fff"/>`;
+    s+=`<text x="${X+12}" y="${Y+30}" fill="#E8EEF5" font-size="11">trascina</text>`;
+  } else if(v!=='align'){
+    const acc = v==='uncertain'? 30 : 12;
+    s+=`<circle cx="${X}" cy="${Y}" r="${acc}" fill="#ffffff14" stroke="#ffffff55" ${v==='uncertain'?'stroke-dasharray="4 4"':''}/>`;
+    s+=`<circle cx="${X}" cy="${Y}" r="8" fill="#fff" stroke="#0B1726" stroke-width="3"/>`;
+  }
+  // partenza
+  s+=`<g transform="translate(${sx(path[0][0])},${sy(path[0][1])})"><rect x="-7" y="-7" width="14" height="14" rx="3" fill="#0B1726" stroke="#fff" stroke-width="2"/></g>`;
+  svg.innerHTML=s;
+});
+
+// ---- mappa di calore (IDW, grigio lontano dai punti) ----
+function drawHeat(cv, cols, rows, scaleX, scaleY, offset){
+  // calcolo su una griglia piccola, poi ingrandisco con sfumatura
+  const off=document.createElement('canvas'); off.width=cols; off.height=rows;
+  const octx=off.getContext('2d'), img=octx.createImageData(cols,rows);
+  const samples=path.map(p=>[p[0],p[1],rssiAt(p[0],p[1])]);
+  const bg=[30,43,59];
+  for(let i=0;i<cols;i++) for(let j=0;j<rows;j++){
+    const x=(i+.5)*scaleX/cols + (offset||0), y=(j+.5)*scaleY/rows;
+    let num=0, den=0, dmin=1e9;
+    for(const [px,py,r] of samples){ const d=Math.hypot(x-px,y-py); dmin=Math.min(dmin,d); const w=1/Math.pow(d+0.2,2.5); num+=w*r; den+=w; }
+    const c=color(num/den).match(/\d+/g).map(Number);
+    const a = dmin>1.8 ? 0 : Math.min(1, Math.max(0, (1.8-dmin)/0.8)); // sfuma verso "non misurato"
+    const k=(j*cols+i)*4;
+    for(let q=0;q<3;q++) img.data[k+q]=Math.round(bg[q]+(c[q]-bg[q])*a);
+    img.data[k+3]=255;
+  }
+  octx.putImageData(img,0,0);
+  const ctx=cv.getContext('2d'); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+  ctx.drawImage(off,0,0,cv.width,cv.height);
+}
+document.querySelectorAll('canvas.heatmap').forEach(cv=>{
+  drawHeat(cv, 82, 95, 10.5, 12);
+  const svg=cv.parentElement.querySelector('svg.aps');
+  svg.setAttribute('viewBox','0 0 656 760'); svg.setAttribute('preserveAspectRatio','xMidYMid slice');
+  svg.innerHTML = APS.map((a,k)=>{const x=a[0]/10.5*656, y=a[1]/12*760, left=x>400;
+    return `<circle cx="${x}" cy="${y}" r="14" fill="#0B1726" stroke="#fff" stroke-width="4"/><text x="${left?x-22:x+22}" y="${y+8}" text-anchor="${left?'end':'start'}"fill="#fff" font-size="26" font-weight="600" style="paint-order:stroke" stroke="#0B1726" stroke-width="6">${k?'AP Camera':'AP Soggiorno'}</text>`}).join('');
+});
+document.querySelectorAll('canvas.heat-thumb').forEach(cv=>drawHeat(cv, 28, 28, 10.5, 12, (+cv.dataset.seed||0)*0.1));
+</script>
+</body>
+</html>

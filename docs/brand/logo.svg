@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="EasySignal">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#16324F"/>
+      <stop offset="1" stop-color="#0B1726"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <!-- onde: forte (verde) vicino all'AP, più debole (arancio) verso l'esterno -->
+  <g fill="none" stroke-linecap="round" stroke-width="30">
+    <path d="M300 152 A60 60 0 0 1 360 212" stroke="#34D399"/>
+    <path d="M300 100 A112 112 0 0 1 412 212" stroke="#FACC15"/>
+    <path d="M300 48 A164 164 0 0 1 464 212" stroke="#FB923C"/>
+  </g>
+  <!-- percorso a passi: la posizione segue te, non il segnale -->
+  <path d="M86 436 C130 340 200 350 284 230" fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round" stroke-dasharray="0 46"/>
+  <circle cx="300" cy="212" r="30" fill="#FFFFFF"/>
+</svg>

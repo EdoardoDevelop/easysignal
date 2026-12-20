@@ -1,0 +1,45 @@
+<p align="center"><img src="docs/brand/logo.svg" width="112" alt="EasySignal"></p>
+
+# EasySignal
+
+Rilievo della copertura Wi-Fi camminando, con mappa di calore. **La pianta è facoltativa.**
+
+> Stato: **progettazione**. Ancora nessuna app funzionante.
+
+## Il principio
+
+**La posizione non dipende mai dal segnale.** La danno i sensori del telefono (AR + contapassi) e le tue correzioni, mai il Wi-Fi.
+Se il segnale sparisce, il rilievo continua e quel punto viene registrato come "nessuna copertura", nel posto giusto.
+È proprio il caso in cui altre app (per esempio WiFiman Floor Plan) si perdono e posizionano i punti a caso.
+
+## Decisioni prese
+
+| Tema | Decisione |
+|---|---|
+| Piattaforma principale | **Android** (APK, non PWA: il browser non può leggere il Wi-Fi) |
+| Piattaforma secondaria | Windows, per analisi, confronti e report (in seguito) |
+| Linguaggi | Nucleo in **Rust** (`core/`), app Android in Kotlin + Jetpack Compose che usa il nucleo via JNI |
+| Posizione | Automatica (ARCore + passi), solo passi, oppure **solo stanze** (nessuna mappa) |
+| Pianta | Facoltativa: si aggiunge prima, durante o dopo, e si allinea ai punti |
+| Mappa di calore | Calcolata solo vicino ai punti misurati; altrove "non misurato" (grigio) |
+| Dati | Salvati sempre tutti gli AP visti, con posizione e fonte della posizione |
+
+## Vincoli di Android da gestire
+
+- **Limitazione scansioni**: 4 scansioni complete ogni 2 minuti. Si disattiva in Opzioni sviluppatore → "Limitazione scansione Wi-Fi". L'app lo rileva e guida l'utente.
+- L'RSSI dell'AP connesso si legge senza limiti, anche più volte al secondo.
+- Servono il permesso di posizione e la localizzazione attiva.
+
+## Struttura
+
+```
+core/            nucleo Rust condiviso (modello dati, mappa di calore, formato progetto)
+android/         app Android (da creare)
+docs/design/     schermate: apri schermate.html nel browser
+docs/brand/      logo e colori: apri logo.html nel browser
+```
+
+## Documenti di progetto
+
+- [Schermate Android](docs/design/schermate.html)
+- [Logo e colori](docs/brand/logo.html)

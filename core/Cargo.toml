@@ -1,0 +1,8 @@
+[package]
+name = "easysignal-core"
+description = "Nucleo condiviso di EasySignal: misure, posizioni, mappa di calore e formato progetto."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
