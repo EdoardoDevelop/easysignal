@@ -53,3 +53,5 @@ pub struct Sample {
     pub full_scan: bool,
     pub observations: Vec<Observation>,
 }
+
+pub mod heatmap;

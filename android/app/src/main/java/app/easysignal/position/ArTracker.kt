@@ -1,0 +1,176 @@
+package app.easysignal.position
+
+import android.app.Activity
+import android.content.Context
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.util.Log
+import android.view.Surface
+import android.view.WindowManager
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
+import com.google.ar.core.Coordinates2d
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.atan2
+
+/** Pose della camera ricevuta dall'AR (thread GL). */
+data class ArPose(val t: Long, val x: Float, val z: Float, val forwardYaw: Float, val tracking: Boolean, val reason: String)
+
+/**
+ * Tracciamento ARCore. Mostra l'anteprima della camera in una GLSurfaceView
+ * e, a ogni fotogramma, passa la posa della camera a [onPose] (dal thread GL).
+ */
+class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> Unit) : GLSurfaceView.Renderer {
+    private var session: Session? = null
+    private var installRequested = false
+    val view: GLSurfaceView = GLSurfaceView(activity).apply {
+        preserveEGLContextOnPause = true
+        setEGLContextClientVersion(2)
+        setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+        setRenderer(this@ArTracker)
+        renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+    }
+    private val bg = BackgroundRenderer()
+    @Volatile private var viewportChanged = false
+    private var vw = 0; private var vh = 0
+
+    companion object {
+        /** true se il telefono supporta ARCore (può servire installare "Google Play Services for AR"). */
+        fun isSupported(context: Context): Boolean {
+            val a = ArCoreApk.getInstance().checkAvailability(context)
+            return a.isSupported || a == ArCoreApk.Availability.UNKNOWN_CHECKING
+        }
+    }
+
+    /** Avvia o riprende. Restituisce un messaggio d'errore, oppure null se tutto ok. */
+    fun resume(): String? {
+        if (session == null) {
+            try {
+                when (ArCoreApk.getInstance().requestInstall(activity, !installRequested)) {
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installRequested = true; return "Installazione di Google Play Services for AR…" }
+                    ArCoreApk.InstallStatus.INSTALLED -> {}
+                }
+                session = Session(activity).also { s ->
+                    s.configure(Config(s).apply {
+                        focusMode = Config.FocusMode.AUTO
+                        updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                        planeFindingMode = Config.PlaneFindingMode.HORIZONTAL // aiuta l'aggancio iniziale
+                        lightEstimationMode = Config.LightEstimationMode.DISABLED
+                    })
+                }
+            } catch (e: Exception) {
+                Log.w("ArTracker", "ARCore non disponibile", e)
+                return "AR non disponibile: ${e.javaClass.simpleName}"
+            }
+        }
+        return try {
+            session?.resume(); view.onResume(); null
+        } catch (e: Exception) {
+            Log.w("ArTracker", "resume", e)
+            session = null
+            "Camera non disponibile: ${e.javaClass.simpleName}"
+        }
+    }
+
+    fun pause() {
+        view.onPause()
+        session?.pause()
+    }
+
+    fun close() {
+        session?.close(); session = null
+    }
+
+    // ---------------- GLSurfaceView.Renderer (thread GL)
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES20.glClearColor(0.04f, 0.09f, 0.15f, 1f)
+        bg.create()
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        GLES20.glViewport(0, 0, width, height)
+        vw = width; vh = height; viewportChanged = true
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val s = session ?: return
+        if (viewportChanged) {
+            @Suppress("DEPRECATION")
+            val rot = (activity.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay?.rotation ?: Surface.ROTATION_0
+            s.setDisplayGeometry(rot, vw, vh); viewportChanged = false
+        }
+        s.setCameraTextureName(bg.textureId)
+        val frame = try { s.update() } catch (e: Exception) { return }
+        bg.draw(frame)
+        val cam = frame.camera
+        val now = System.currentTimeMillis()
+        if (cam.trackingState == TrackingState.TRACKING) {
+            val p = cam.pose
+            val z = p.zAxis // la camera guarda verso -Z
+            onPose(ArPose(now, p.tx(), p.tz(), atan2(-z[0], z[2]), true, ""))
+        } else {
+            onPose(ArPose(now, 0f, 0f, 0f, false, cam.trackingFailureReason.name))
+        }
+    }
+}
+
+/** Disegna l'immagine della camera come sfondo. */
+private class BackgroundRenderer {
+    var textureId = -1; private set
+    private var program = 0
+    private val quad: FloatBuffer = floatBuf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+    private val tex: FloatBuffer = floatBuf(FloatArray(8))
+
+    fun create() {
+        val ids = IntArray(1); GLES20.glGenTextures(1, ids, 0); textureId = ids[0]
+        val target = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
+        GLES20.glBindTexture(target, textureId)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        program = GLES20.glCreateProgram().also {
+            GLES20.glAttachShader(it, shader(GLES20.GL_VERTEX_SHADER,
+                "attribute vec4 a_Pos; attribute vec2 a_Tex; varying vec2 v; void main(){ gl_Position=a_Pos; v=a_Tex; }"))
+            GLES20.glAttachShader(it, shader(GLES20.GL_FRAGMENT_SHADER,
+                "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 v; uniform samplerExternalOES s; void main(){ gl_FragColor=texture2D(s,v); }"))
+            GLES20.glLinkProgram(it)
+        }
+    }
+
+    fun draw(frame: com.google.ar.core.Frame) {
+        if (frame.hasDisplayGeometryChanged()) {
+            quad.position(0); tex.position(0)
+            frame.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, quad,
+                Coordinates2d.TEXTURE_NORMALIZED, tex)
+        }
+        if (frame.timestamp == 0L) return
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        val aPos = GLES20.glGetAttribLocation(program, "a_Pos")
+        val aTex = GLES20.glGetAttribLocation(program, "a_Tex")
+        quad.position(0); tex.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+        GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 0, tex)
+        GLES20.glEnableVertexAttribArray(aPos); GLES20.glEnableVertexAttribArray(aTex)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(aPos); GLES20.glDisableVertexAttribArray(aTex)
+    }
+
+    private fun shader(type: Int, src: String) = GLES20.glCreateShader(type).also {
+        GLES20.glShaderSource(it, src); GLES20.glCompileShader(it)
+    }
+}
+
+private fun floatBuf(a: FloatArray): FloatBuffer =
+    ByteBuffer.allocateDirect(a.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(a); position(0) }

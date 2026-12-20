@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>EasySignal · Icona Android</title>
+<style>
+  body { margin:0; padding:40px; background:#08111D; color:#E8EEF5; font-family:"Segoe UI", Roboto, system-ui, sans-serif; }
+  h1 { font-size:26px; margin:0 0 6px; } h2 { font-size:17px; margin:36px 0 14px; }
+  p { color:#8FA3B8; max-width:80ch; line-height:1.5; margin:0 0 12px; }
+  .row { display:flex; gap:28px; flex-wrap:wrap; align-items:flex-end; }
+  .item { text-align:center; font-size:12px; color:#8FA3B8; }
+  /* tela adattiva 108 dp mostrata a 180 px; il launcher ritaglia i 72 dp centrali (120 px) */
+  .ai { width:120px; height:120px; position:relative; overflow:hidden; margin-bottom:8px; }
+  .ai img { position:absolute; left:-30px; top:-30px; width:180px; height:180px; }
+  .circle { border-radius:50%; } .squircle { border-radius:38%; } .rounded { border-radius:22%; } .tear { border-radius:50% 50% 50% 18%; }
+  .mono img.bg { display:none; }
+  .mono { background:#CDEBD9; } .mono img.fg { filter: brightness(0) saturate(100%) invert(18%) sepia(23%) saturate(900%) hue-rotate(100deg); }
+  .full { width:180px; height:180px; position:relative; margin-bottom:8px; outline:1px dashed #33475f; }
+  .full img { position:absolute; inset:0; width:100%; height:100%; }
+  .full svg.zone { position:absolute; inset:0; }
+  .home { background:linear-gradient(160deg,#355C7D,#6C5B7B 60%,#C06C84); border-radius:28px; padding:28px; display:grid; grid-template-columns:repeat(4,64px); gap:24px 28px; }
+  .home .ai { width:64px; height:64px; margin:0 auto 6px; } .home .ai img { left:-16px; top:-16px; width:96px; height:96px; }
+  .home .item { color:#fff; text-shadow:0 1px 2px #0008; }
+  .ph { width:64px; height:64px; border-radius:50%; background:#ffffff40; margin:0 auto 6px; }
+  #vec svg { width:180px; height:180px; outline:1px dashed #33475f; }
+</style>
+</head>
+<body>
+<h1>EasySignal: icona Android</h1>
+<p>Icona adattiva generata dal logo A da <code>tools/icon/gen_android_icon.py</code>. Android ritaglia la stessa icona con forme diverse a seconda del telefono: qui le principali.</p>
+
+<h2>Forme del launcher</h2>
+<div class="row">
+  <div class="item"><div class="ai circle"><img class="bg" src="icon-preview/background.png"><img class="fg" src="icon-preview/foreground.png"></div>Cerchio (Pixel)</div>
+  <div class="item"><div class="ai squircle"><img class="bg" src="icon-preview/background.png"><img class="fg" src="icon-preview/foreground.png"></div>Squircle (Samsung)</div>
+  <div class="item"><div class="ai rounded"><img class="bg" src="icon-preview/background.png"><img class="fg" src="icon-preview/foreground.png"></div>Quadrato arrotondato</div>
+  <div class="item"><div class="ai tear"><img class="bg" src="icon-preview/background.png"><img class="fg" src="icon-preview/foreground.png"></div>Goccia</div>
+  <div class="item"><div class="ai circle mono"><img class="bg" src="icon-preview/background.png"><img class="fg" src="icon-preview/monochrome.png"></div>Icone a tema (Android 13+)</div>
+</div>
+
+<h2>Sulla schermata Home</h2>
+<div class="home">
+  <div class="item"><div class="ph"></div>Telefono</div>
+  <div class="item"><div class="ai circle"><img src="icon-preview/background.png"><img src="icon-preview/foreground.png"></div>EasySignal</div>
+  <div class="item"><div class="ph"></div>Foto</div>
+  <div class="item"><div class="ph"></div>Mappe</div>
+</div>
+
+<h2>Tela intera 108 dp e zona sicura</h2>
+<p>Il cerchio tratteggiato è la zona sicura (66 dp): tutto il disegno ci sta dentro, quindi nessuna forma lo taglia. Il quadrato interno è l'area visibile (72 dp).</p>
+<div class="row">
+  <div class="item"><div class="full"><img src="icon-preview/background.png"><img src="icon-preview/foreground.png">
+    <svg class="zone" viewBox="0 0 108 108"><rect x="18" y="18" width="72" height="72" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width=".4"/><circle cx="54" cy="54" r="33" fill="none" stroke="#34D399" stroke-width=".5" stroke-dasharray="2 1.5"/></svg></div>Livelli PNG</div>
+  <div class="item" id="vec"></div>
+</div>
+
+<h2>Altri file</h2>
+<div class="row">
+  <div class="item"><img src="play-store-icon-512.png" width="160" style="border-radius:20%"><br>Play Store 512×512</div>
+  <div class="item"><img src="../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96"><br>Vecchi Android (quadrata)</div>
+  <div class="item"><img src="../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="96"><br>Vecchi Android (tonda)</div>
+  <div class="item"><img src="../../android/app/src/main/res/mipmap-mdpi/ic_launcher.png" width="48"><br>48 px reali</div>
+</div>
+
+<script>
+// Controllo: converte in SVG i VectorDrawable XML veri (sfondo + primo piano) per vedere che siano corretti.
+(async () => {
+  const base = '../../android/app/src/main/res/drawable/';
+  try {
+    const [bg, fg] = await Promise.all(['ic_launcher_background.xml','ic_launcher_foreground.xml'].map(n => fetch(base+n).then(r=>r.text())));
+    const A = 'http://schemas.android.com/apk/res/android';
+    const parse = t => new DOMParser().parseFromString(t, 'application/xml');
+    const argb = c => c && c.length === 9 ? '#' + c.slice(3) + c.slice(1,3) : c;
+    let out = '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#16324F"/><stop offset="1" stop-color="#0B1726"/></linearGradient></defs><rect width="108" height="108" fill="url(#g)"/>';
+    for (const p of parse(fg).getElementsByTagName('path')) {
+      const g = k => p.getAttributeNS(A, k);
+      out += `<path d="${g('pathData')}" fill="${argb(g('fillColor')) || 'none'}" stroke="${argb(g('strokeColor')) || 'none'}" stroke-width="${g('strokeWidth') || 0}" stroke-linecap="${g('strokeLineCap') || 'butt'}"/>`;
+    }
+    out += '<circle cx="54" cy="54" r="33" fill="none" stroke="#34D399" stroke-width=".5" stroke-dasharray="2 1.5"/>';
+    document.getElementById('vec').innerHTML = `<svg viewBox="0 0 108 108">${out}</svg><br>VectorDrawable XML (letto dai file veri)`;
+  } catch (e) { document.getElementById('vec').textContent = 'Apri questa pagina da un server locale per vedere il controllo XML.'; }
+})();
+</script>
+</body>
+</html>
