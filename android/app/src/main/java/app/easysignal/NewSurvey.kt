@@ -34,6 +34,7 @@ fun NewSurveyDialog(vm: MeasureViewModel, arSupported: Boolean, camOk: Boolean, 
     val saved by vm.saved.collectAsStateWithLifecycle()
     var name by remember { mutableStateOf(vm.store.defaultName(System.currentTimeMillis())) }
     var latency by remember { mutableStateOf(true) }
+    var walls by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf(vm.speedTester.downloadUrl) }
     var host by remember { mutableStateOf(vm.speedTester.internetHost) }
@@ -79,6 +80,14 @@ fun NewSurveyDialog(vm: MeasureViewModel, arSupported: Boolean, camOk: Boolean, 
                     }
                     Switch(latency, { latency = it })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Bozza della pianta (muri)", color = NInk, fontSize = 14.sp)
+                        Text("L'AR riconosce i muri che inquadri e li disegna sulla mappa. Funziona meglio su muri con quadri, mobili o texture; quelli bianchi e lisci spesso non li vede. Non cambia la posizione.",
+                            color = NMuted, fontSize = 12.sp)
+                    }
+                    Switch(walls, { walls = it })
+                }
                 Text("La velocità di download si misura a richiesta, con il pulsante \"⚡ Velocità qui\" durante il rilievo.", color = NMuted, fontSize = 12.sp)
                 TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Nascondi impostazioni" else "Impostazioni prove") }
                 if (advanced) {
@@ -91,7 +100,7 @@ fun NewSurveyDialog(vm: MeasureViewModel, arSupported: Boolean, camOk: Boolean, 
                 Spacer(Modifier.height(4.dp))
                 Button(onClick = {
                     vm.speedTester.downloadUrl = url; vm.speedTester.internetHost = host
-                    vm.startSurvey(name, latency); onDismiss()
+                    vm.startSurvey(name, latency, walls); onDismiss()
                 }, modifier = Modifier.fillMaxWidth()) { Text("Avvia rilievo") }
 
                 if (saved.isNotEmpty()) Box {

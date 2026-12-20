@@ -31,6 +31,9 @@ data class ApMark(val t: Long, val bssid: String, val ssid: String, val x: Float
  * si calcola dal percorso al momento di disegnarla o esportarla. Così una correzione
  * successiva sposta anche le misure già fatte.
  */
+/** Muro della bozza di pianta, come segmento sul pavimento (metri, coordinate della mappa). */
+data class Wall(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
+
 class SurveySession(private val engine: PositionEngine) {
     var active = false; private set
     var startedAt = 0L; private set
@@ -44,16 +47,21 @@ class SurveySession(private val engine: PositionEngine) {
     val latency = ArrayList<LatencySample>()
     val speed = ArrayList<SpeedSample>()
     val marks = ArrayList<ApMark>()
+    /** Bozza della pianta: muri riconosciuti dall'AR, per piano (chiave = piano AR, o "s<n>" per quelli già salvati). */
+    val walls = LinkedHashMap<String, Wall>()
+    /** L'utente ha scelto di disegnare la bozza della pianta. */
+    var wallsOn = false; private set
     private val lastScanT = HashMap<String, Long>()
     private var lastLink: LinkSample? = null
 
     private fun clear() {
-        link.clear(); scan.clear(); rtt.clear(); latency.clear(); speed.clear(); marks.clear()
+        link.clear(); scan.clear(); rtt.clear(); latency.clear(); speed.clear(); marks.clear(); walls.clear()
         lastScanT.clear(); lastLink = null
     }
 
-    fun start(now: Long, name: String? = null) {
+    fun start(now: Long, name: String? = null, walls: Boolean = false) {
         clear()
+        wallsOn = walls
         this.name = name; resumedId = null
         startedAt = now; active = true
         engine.reset(now)
@@ -70,6 +78,8 @@ class SurveySession(private val engine: PositionEngine) {
         latency += s.latency.map { LatencySample(it.t, it.gatewayMs, it.internetMs) }
         speed += s.speed.map { SpeedSample(it.t, it.mbps, 0, 0) }
         marks += s.marks.map { ApMark(it.t, it.bssid, it.ssid, it.x, it.y) }
+        s.walls.forEachIndexed { i, w -> walls["s$i"] = Wall(w.x1, w.y1, w.x2, w.y2) }
+        wallsOn = s.walls.isNotEmpty()
         active = true
         engine.restore(s.path, now)
     }
@@ -102,6 +112,14 @@ class SurveySession(private val engine: PositionEngine) {
     fun onSpeed(s: SpeedSample) { if (active) speed += s }
     fun markAp(t: Long, bssid: String, ssid: String) { if (active) marks += ApMark(t, bssid, ssid) }
 
+    /** Muri dall'AR (già in coordinate della mappa): ARCore li affina nel tempo, quindi si sostituiscono per piano. */
+    fun onWalls(list: List<Pair<String, Wall>>): Boolean {
+        if (!active || !wallsOn) return false
+        var changed = false
+        for ((k, w) in list) if (walls[k] != w) { walls[k] = w; changed = true }
+        return changed
+    }
+
     /** Scrive il rilievo in CSV con le posizioni attuali (dopo eventuali correzioni). */
     fun writeCsv(f: File) {
         f.bufferedWriter().use { w ->
@@ -121,12 +139,13 @@ class SurveySession(private val engine: PositionEngine) {
                         else engine.positionAt(m.t)
                 row.write(m.t, "ap", p, m.bssid, m.ssid)
             }
+            for (wl in walls.values) row.write(startedAt, "muro", PathPoint(startedAt, wl.x1, wl.y1, app.easysignal.position.PosSource.AR), x2 = wl.x2, y2 = wl.y2)
         }
     }
 
     companion object {
         const val CSV_HEADER = "timestamp_ms,tipo,x_m,y_m,piano,fonte_pos,bssid,ssid,rssi_dbm,freq_mhz,dist_m," +
-            "canale,banda,larghezza_mhz,standard,sicurezza,velocita_mbps,centro_mhz,latenza_gw_ms,latenza_net_ms,download_mbps"
+            "canale,banda,larghezza_mhz,standard,sicurezza,velocita_mbps,centro_mhz,latenza_gw_ms,latenza_net_ms,download_mbps,x2_m,y2_m"
     }
 }
 
@@ -134,15 +153,16 @@ class SurveySession(private val engine: PositionEngine) {
 class CsvRow(private val w: java.io.Writer) {
     private fun pos(p: PathPoint?) = if (p == null) ",,," else "%.2f,%.2f,%d,%s".format(Locale.ROOT, p.x, p.y, p.floor, p.source.name.lowercase())
     private fun f1(v: Float?) = v?.let { "%.1f".format(Locale.ROOT, it) } ?: ""
+    private fun f2(v: Float?) = v?.let { "%.2f".format(Locale.ROOT, it) } ?: ""
 
     fun write(t: Long, tipo: String, p: PathPoint?, bssid: String = "", ssid: String = "", rssi: String = "", freq: Int = 0,
               dist: String = "", width: Int = 0, std: String = "", sec: String = "", speed: Int = 0, center: Int = 0,
-              latGw: Float? = null, latNet: Float? = null, mbps: Float? = null) {
+              latGw: Float? = null, latNet: Float? = null, mbps: Float? = null, x2: Float? = null, y2: Float? = null) {
         val ch = if (freq > 0) channelOf(freq).toString() else ""
         val band = if (freq > 0) bandOf(freq) else ""
         w.write("$t,$tipo,${pos(p)},$bssid,${csv(ssid)},$rssi,${if (freq > 0) freq else ""},$dist,$ch,${csv(band)}," +
             "${if (width > 0) width else ""},${csv(std)},${csv(sec)},${if (speed > 0) speed else ""},${if (center > 0) center else ""}," +
-            "${f1(latGw)},${f1(latNet)},${f1(mbps)}\n")
+            "${f1(latGw)},${f1(latNet)},${f1(mbps)},${f2(x2)},${f2(y2)}\n")
     }
 
     companion object {

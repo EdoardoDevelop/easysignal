@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -89,7 +90,9 @@ fun SurveyScreen(vm: MeasureViewModel) {
 
     // ---- sensori: contapassi sempre, AR se scelto
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val tracker = remember(useAr, camOk) { if (useAr && camOk) ArTracker(activity, vm::onArPose) else null }
+    val tracker = remember(useAr, camOk) { if (useAr && camOk) ArTracker(activity, vm::onArPose).also { it.onWalls = vm::onArWalls } else null }
+    // riconoscimento dei muri solo durante un rilievo con la bozza della pianta scelta
+    LaunchedEffect(tracker, info.active, info.wallsOn) { tracker?.wallsEnabled = info.active && info.wallsOn }
     DisposableEffect(lifecycle, tracker, stepsOk) {
         fun resume() { if (stepsOk) vm.startSensors(); vm.setArMessage(tracker?.resume()) }
         fun pause() { vm.stopSensors(); tracker?.pause(); vm.onArInterrupted() }
@@ -147,6 +150,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 }
                 Pill(label, color)
                 Pill("± %.1f m".format(pos.uncertaintyM), SMuted)
+                if (info.active && info.wallsOn) Pill("muri ${info.wallCount}", if (info.wallCount > 0) Color(0xFFB8C4D6) else SMuted)
                 if (tracker != null) Pill("punti ${pos.features}", if (pos.features < PositionEngine.MIN_FEATURES) Color(0xFFFACC15) else SMuted)
                 if (net.latencyOn) Pill("ping " + (net.lastGatewayMs?.let { "%.0f".format(it) } ?: "–") + " / " +
                     (net.lastInternetMs?.let { "%.0f ms".format(it) } ?: "– ms"), latencyColor(net.lastGatewayMs))
@@ -239,17 +243,19 @@ fun SurveyScreen(vm: MeasureViewModel) {
         if (newSurvey) NewSurveyDialog(vm, arSupported, camOk, stepsOk) { newSurvey = false }
 
         // ---- comandi
+        // tre pulsanti della stessa altezza, testo sempre su una riga
+        val btn = Modifier.height(48.dp)
+        val pad = PaddingValues(horizontal = 6.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            Button(onClick = { if (info.active) vm.toggleSurvey() else newSurvey = true }, modifier = Modifier.weight(1.3f),
-                contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Text(if (info.active) "Ferma" else "Nuovo rilievo", maxLines = 1)
+            Button(onClick = { if (info.active) vm.toggleSurvey() else newSurvey = true }, modifier = btn.weight(1.4f), contentPadding = pad) {
+                Text(if (info.active) "Ferma" else "Nuovo rilievo", maxLines = 1, softWrap = false)
             }
-            OutlinedButton(onClick = { correcting = !correcting; resumed = false }, enabled = info.active, modifier = Modifier.weight(1f)) {
-                Text(if (correcting) "Annulla" else "⌖ Correggi")
+            OutlinedButton(onClick = { correcting = !correcting; resumed = false }, enabled = info.active, modifier = btn.weight(1f), contentPadding = pad) {
+                Text(if (correcting) "Annulla" else "Correggi", maxLines = 1, softWrap = false)
             }
             val saved by vm.saved.collectAsStateWithLifecycle()
-            OutlinedButton(onClick = { vm.openSaved.value = saved.firstOrNull()?.id },
-                enabled = saved.isNotEmpty() && !info.active) { Text("Apri") }
+            OutlinedButton(onClick = { vm.openSaved.value = saved.firstOrNull()?.id }, modifier = btn.weight(0.8f), contentPadding = pad,
+                enabled = saved.isNotEmpty() && !info.active) { Text("Apri", maxLines = 1, softWrap = false) }
         }
     }
 }
@@ -347,6 +353,8 @@ private fun SurveyMap(
             cache = buildPathCache(vm, path, v, size.width.toInt(), size.height.toInt(), rewrite, heatOn)
             pathCacheRef[0] = cache
         }
+        // bozza della pianta: muri riconosciuti dall'AR, sotto al percorso
+        for (w in vm.survey.walls.values) drawLine(Color(0xFFB8C4D6), s(w.x1, w.y1), s(w.x2, w.y2), 7f, cap = StrokeCap.Round)
         drawImage(cache.image)
         // coda: dall'ultimo punto nell'immagine a oggi
         for (i in maxOf(1, cache.pathUpto) until path.size) {

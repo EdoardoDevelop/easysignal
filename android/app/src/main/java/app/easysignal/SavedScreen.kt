@@ -149,6 +149,7 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
     var delete by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var source by remember(id) { mutableStateOf<HeatSource>(HeatSource.Connected) }
+    var showWalls by rememberSaveable(id) { mutableStateOf(true) }
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -162,13 +163,16 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
                 TextButton(onClick = { menu = true }) { Text("⋮", color = VMuted, fontSize = 20.sp) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Rinomina") }, onClick = { menu = false; rename = true })
+                    if (survey?.walls?.isNotEmpty() == true)
+                        DropdownMenuItem(text = { Text("Elimina bozza della pianta") }, onClick = { menu = false; vm.removeWalls(id) })
                     DropdownMenuItem(text = { Text("Elimina", color = VRed) }, onClick = { menu = false; delete = true })
                 }
             }
         }
         val s = survey
         if (s == null) { Text("Caricamento…", color = VMuted); return@Column }
-        val shown = meta?.let { s.copy(meta = it.copy(plan = s.meta.plan)) } ?: s
+        // i muri della bozza si possono nascondere: spariscono anche da PDF e JPG
+        val shown = (meta?.let { s.copy(meta = it.copy(plan = s.meta.plan)) } ?: s).let { if (showWalls) it else it.copy(walls = emptyList()) }
         Text(Exporter.subtitle(shown), color = VMuted, fontSize = 12.5.sp, modifier = Modifier.padding(horizontal = 8.dp))
 
         // esportazione
@@ -195,7 +199,8 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
             Tab(selected = section == 2, onClick = { section = 2 }, text = { Text("Canali") })
         }
         when (section) {
-            0 -> MapSection(vm, shown, plan, source, onSource = { source = it })
+            0 -> MapSection(vm, shown, plan, source, onSource = { source = it },
+                hasWalls = s.walls.isNotEmpty(), wallsVisible = showWalls, onWalls = { showWalls = !showWalls })
             1 -> NetworksSection(shown)
             else -> ChannelsSection(shown)
         }
@@ -209,7 +214,10 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
 private enum class MapMode { VIEW, MARK, PLAN }
 
 @Composable
-private fun ColumnScope.MapSection(vm: MeasureViewModel, s: SavedSurvey, savedPlan: Pair<Bitmap, PlanInfo>?, source: HeatSource, onSource: (HeatSource) -> Unit) {
+private fun ColumnScope.MapSection(
+    vm: MeasureViewModel, s: SavedSurvey, savedPlan: Pair<Bitmap, PlanInfo>?, source: HeatSource, onSource: (HeatSource) -> Unit,
+    hasWalls: Boolean = false, wallsVisible: Boolean = true, onWalls: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     val aps = remember(s) { WifiAnalysis.aps(s) }
     var showHeat by rememberSaveable { mutableStateOf(true) }
@@ -255,6 +263,7 @@ private fun ColumnScope.MapSection(vm: MeasureViewModel, s: SavedSurvey, savedPl
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterChip(selected = showHeat, onClick = { showHeat = !showHeat }, label = { Text("Calore") })
             FilterChip(selected = showAps, onClick = { showAps = !showAps }, label = { Text("AP") })
+            if (hasWalls) FilterChip(selected = wallsVisible, onClick = onWalls, label = { Text("Muri") })
             Box(Modifier.weight(1f)) {
                 OutlinedButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(Exporter.sourceLabel(s, source), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
