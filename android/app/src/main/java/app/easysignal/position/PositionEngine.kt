@@ -126,6 +126,9 @@ class PositionEngine {
         return PathPoint(t, a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, n.source, n.floor)
     }
 
+    /** Converte un punto AR (x, z) in coordinate della mappa, finché l'AR è agganciato; altrimenti null. */
+    fun arToMap(ax: Float, az: Float): Pair<Float, Float>? = if (arWasTracking) (ax + arOffX) to (az + arOffY) else null
+
     fun setArAvailable(available: Boolean) {
         _state.value = _state.value.copy(arAvailable = available)
     }

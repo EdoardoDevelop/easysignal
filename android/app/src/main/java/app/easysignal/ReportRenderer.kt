@@ -84,6 +84,7 @@ object ReportRenderer {
     private const val MUTED = 0xFF8FA3B8.toInt()
     private const val YELLOW = 0xFFFACC15.toInt()
     private const val CYAN = 0xFF22D3EE.toInt()
+    private const val WALL = 0xFFB8C4D6.toInt()   // muri della bozza: grigio chiaro
 
     private fun paint(color: Int, size: Float = 0f, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color; textSize = size
@@ -98,10 +99,12 @@ object ReportRenderer {
         s: SavedSurvey, heat: HeatGrid?, widthPx: Int, title: String? = null, subtitle: String? = null,
         legend: Boolean = heat != null, scale: HeatScale = HeatScale.SIGNAL,
         plan: Pair<Bitmap, PlanInfo>? = null, pins: List<ApPin> = emptyList(), dots: List<Triple<Float, Float, Float>>? = null,
+        walls: List<PosWall> = s.walls,
     ): MapRender {
         val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
         s.path.forEach { xs += it.x; ys += it.y }; s.link.forEach { xs += it.x; ys += it.y }; s.scan.forEach { xs += it.x; ys += it.y }
         pins.forEach { xs += it.x; ys += it.y }
+        walls.forEach { xs += it.x1; xs += it.x2; ys += it.y1; ys += it.y2 }
         plan?.let { (b, p) -> planCorners(b, p).forEach { xs += it.first; ys += it.second } }
         var minX = (xs.minOrNull() ?: 0f) - 1.5f; var maxX = (xs.maxOrNull() ?: 0f) + 1.5f
         var minY = (ys.minOrNull() ?: 0f) - 1.5f; var maxY = (ys.maxOrNull() ?: 0f) + 1.5f
@@ -148,6 +151,11 @@ object ReportRenderer {
             val hb = Bitmap.createBitmap(px, heat.cols, heat.rows, Bitmap.Config.ARGB_8888)
             val dst = RectF(sx(heat.x0), sy(heat.y0), sx(heat.x0 + heat.cols * heat.cell), sy(heat.y0 + heat.rows * heat.cell))
             c.drawBitmap(hb, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        }
+        // bozza della pianta: muri riconosciuti dall'AR
+        if (walls.isNotEmpty()) {
+            val wp = paint(WALL).apply { style = Paint.Style.STROKE; strokeWidth = 9f * u; strokeCap = Paint.Cap.ROUND }
+            for (w in walls) c.drawLine(sx(w.x1), sy(w.y1), sx(w.x2), sy(w.y2), wp)
         }
         // percorso: bianco con AR, giallo con i soli passi; nessuna linea tra un rilievo e la sua ripresa
         val pp = paint(INK).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u; strokeCap = Paint.Cap.ROUND; alpha = 200 }

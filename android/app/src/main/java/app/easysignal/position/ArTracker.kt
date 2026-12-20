@@ -23,6 +23,9 @@ import kotlin.math.atan2
 /** Pose della camera ricevuta dall'AR (thread GL). */
 data class ArPose(val t: Long, val x: Float, val z: Float, val forwardYaw: Float, val tracking: Boolean, val reason: String, val features: Int = 0)
 
+/** Muro riconosciuto dall'AR, come segmento sul pavimento, in coordinate AR (x, z). [id] resta lo stesso mentre ARCore lo affina. */
+data class ArWall(val id: Int, val x1: Float, val z1: Float, val x2: Float, val z2: Float)
+
 /**
  * Tracciamento ARCore. Mostra l'anteprima della camera in una GLSurfaceView
  * e, a ogni fotogramma, passa la posa della camera a [onPose] (dal thread GL).
@@ -38,6 +41,13 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
     /** La torcia è accesa adesso. */
     val torchOn = kotlinx.coroutines.flow.MutableStateFlow(false)
     private var darkSince = 0L
+    /** Riconoscere i muri (piani verticali) per la bozza della pianta: solo se l'utente l'ha scelto. */
+    @Volatile var wallsEnabled = false
+    /** Muri riconosciuti, chiamato dal thread GL circa due volte al secondo quando [wallsEnabled]. */
+    @Volatile var onWalls: ((List<ArWall>) -> Unit)? = null
+    private var wallsConfigured = false
+    private var lastWallsT = 0L
+    private val points = PointRenderer()
     private var brightSince = 0L
     private var onLux = 0f                       // luce della stanza quando la torcia si è accesa
     // sensore di luminosità ambientale (fronte del telefono)
@@ -87,7 +97,7 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
                         planeFindingMode = Config.PlaneFindingMode.HORIZONTAL // aiuta l'aggancio iniziale
                         lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY  // serve per la torcia automatica
                     }
-                    s.configure(c); config = c; torchOn.value = false
+                    s.configure(c); config = c; torchOn.value = false; wallsConfigured = false
                 }
             } catch (e: Exception) {
                 Log.w("ArTracker", "ARCore non disponibile", e)
@@ -118,6 +128,7 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.04f, 0.09f, 0.15f, 1f)
         bg.create()
+        points.create()
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -139,15 +150,62 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
         val cam = frame.camera
         val now = System.currentTimeMillis()
         updateTorch(s, frame, cam.trackingFailureReason == com.google.ar.core.TrackingFailureReason.INSUFFICIENT_LIGHT, now)
+        updateWallMode(s)
         if (cam.trackingState == TrackingState.TRACKING) {
             val p = cam.pose
             val z = p.zAxis // la camera guarda verso -Z
-            // quanti punti visivi sta seguendo l'AR: al buio o davanti a un muro vicino sono pochissimi
-            val features = runCatching { frame.acquirePointCloud().use { it.points.remaining() / 4 } }.getOrDefault(0)
+            // punti visivi che l'AR sta seguendo: disegnati sull'anteprima (così si vede dove "aggancia")
+            // e contati (al buio o davanti a un muro vicino sono pochissimi)
+            val features = runCatching {
+                frame.acquirePointCloud().use { pc ->
+                    cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(projM, 0, 0.05f, 50f)
+                    android.opengl.Matrix.multiplyMM(vpM, 0, projM, 0, viewM, 0)
+                    points.draw(pc.points, vpM)
+                    pc.points.remaining() / 4
+                }
+            }.getOrDefault(0)
             onPose(ArPose(now, p.tx(), p.tz(), atan2(-z[0], z[2]), true, "", features))
+            if (wallsEnabled && now - lastWallsT > 500) { lastWallsT = now; onWalls?.invoke(walls(s)) }
         } else {
             onPose(ArPose(now, 0f, 0f, 0f, false, cam.trackingFailureReason.name))
         }
+    }
+
+    private val viewM = FloatArray(16); private val projM = FloatArray(16); private val vpM = FloatArray(16)
+
+    /** Attiva o disattiva il riconoscimento dei piani verticali quando cambia la scelta. */
+    private fun updateWallMode(s: Session) {
+        if (wallsEnabled == wallsConfigured) return
+        val c = config ?: return
+        runCatching {
+            c.planeFindingMode = if (wallsEnabled) Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL else Config.PlaneFindingMode.HORIZONTAL
+            s.configure(c); wallsConfigured = wallsEnabled
+            Log.i("EasySignal", "riconoscimento muri ${if (wallsEnabled) "acceso" else "spento"}")
+        }.onFailure { Log.w("EasySignal", "riconoscimento muri non disponibile", it); wallsEnabled = false }
+    }
+
+    /**
+     * Piani verticali in tracciamento → segmenti sul pavimento: il bordo del piano proiettato sulla direzione
+     * orizzontale del muro (perpendicolare alla sua normale). Sotto i 40 cm si scarta (mobili, ante, rumore).
+     */
+    private fun walls(s: Session): List<ArWall> = s.getAllTrackables(com.google.ar.core.Plane::class.java).mapNotNull { pl ->
+        if (pl.type != com.google.ar.core.Plane.Type.VERTICAL || pl.trackingState != TrackingState.TRACKING || pl.subsumedBy != null) return@mapNotNull null
+        val c = pl.centerPose
+        val n = c.yAxis                                   // normale del piano
+        var dx = -n[2]; var dz = n[0]
+        val len = kotlin.math.hypot(dx, dz); if (len < 0.5f) return@mapNotNull null   // non è davvero verticale
+        dx /= len; dz /= len
+        val poly = pl.polygon; poly.rewind()
+        var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE
+        val local = FloatArray(3); val world = FloatArray(3)
+        while (poly.remaining() >= 2) {
+            local[0] = poly.get(); local[1] = 0f; local[2] = poly.get()
+            c.transformPoint(local, 0, world, 0)
+            val proj = (world[0] - c.tx()) * dx + (world[2] - c.tz()) * dz
+            if (proj < lo) lo = proj; if (proj > hi) hi = proj
+        }
+        if (hi - lo < 0.4f) return@mapNotNull null
+        ArWall(System.identityHashCode(pl), c.tx() + dx * lo, c.tz() + dz * lo, c.tx() + dx * hi, c.tz() + dz * hi)
     }
 
     /**
@@ -184,6 +242,37 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
             Log.i("EasySignal", (if (want) "torcia accesa" else "torcia spenta") + " (luce ${lux?.let { "%.0f lux".format(it) } ?: "?"})")
         }.onFailure { Log.w("EasySignal", "torcia non disponibile", it); torchMode = TorchMode.OFF }
     }
+}
+
+/** Disegna i punti seguiti dall'AR sopra l'anteprima (azzurri, più opachi quelli più affidabili). */
+private class PointRenderer {
+    private var program = 0
+    fun create() {
+        program = GLES20.glCreateProgram().also {
+            GLES20.glAttachShader(it, shaderOf(GLES20.GL_VERTEX_SHADER,
+                "uniform mat4 u_Mvp; attribute vec4 a_Pt; varying float v_C; void main(){ gl_Position=u_Mvp*vec4(a_Pt.xyz,1.0); gl_PointSize=9.0; v_C=a_Pt.w; }"))
+            GLES20.glAttachShader(it, shaderOf(GLES20.GL_FRAGMENT_SHADER,
+                "precision mediump float; varying float v_C; void main(){ vec2 d=gl_PointCoord-vec2(0.5); if(dot(d,d)>0.25) discard; gl_FragColor=vec4(0.13,0.83,0.93,0.35+0.65*clamp(v_C,0.0,1.0)); }"))
+            GLES20.glLinkProgram(it)
+        }
+    }
+    fun draw(pts: FloatBuffer, mvp: FloatArray) {
+        val n = pts.remaining() / 4
+        if (n == 0 || program == 0) return
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUseProgram(program)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "u_Mvp"), 1, false, mvp, 0)
+        val a = GLES20.glGetAttribLocation(program, "a_Pt")
+        GLES20.glVertexAttribPointer(a, 4, GLES20.GL_FLOAT, false, 16, pts)
+        GLES20.glEnableVertexAttribArray(a)
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, n)
+        GLES20.glDisableVertexAttribArray(a)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+}
+
+private fun shaderOf(type: Int, src: String) = GLES20.glCreateShader(type).also {
+    GLES20.glShaderSource(it, src); GLES20.glCompileShader(it)
 }
 
 /** Disegna l'immagine della camera come sfondo. */

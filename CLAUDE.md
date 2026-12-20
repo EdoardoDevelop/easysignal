@@ -82,6 +82,10 @@ Punti da conoscere prima di toccare il codice:
   la nuova posizione è credibile. Soglie in `PositionEngine.companion`; il registro (`EasySignal`) scrive ogni evento.
 - **Passo**: rilevato dall'accelerometro (picco e discesa, `StepTracker`): il sensore passi di HyperOS arriva in
   ritardo e a gruppi. Lunghezza con Weinberg (`stepK · escursione^¼`), calibrata dall'AR.
+- **Bozza della pianta** (facoltativa, scelta nel Nuovo rilievo): `ArTracker.walls` trasforma i piani verticali di ARCore
+  in segmenti sul pavimento (≥ 40 cm), `engine.arToMap` li porta nelle coordinate della mappa, `SurveySession.walls`
+  li tiene per piano (ARCore li affina). Nel CSV sono righe `muro` con `x_m,y_m` → `x2_m,y2_m`. Non toccano la posizione.
+- **Punti AR** disegnati sull'anteprima da `PointRenderer` (stessa nuvola usata per contarli).
 - **Torcia** (`ArTracker.updateTorch`): in automatico si accende quando ARCore segnala poca luce per 1 s, si spegne
   quando il sensore di luce frontale supera il doppio del valore all'accensione (minimo 15 lux) per 3 s.
 - **Formato CSV**: colonne in `SurveySession.CSV_HEADER`. Se aggiungi colonne mettile in fondo: il lettore usa i nomi, quindi i file vecchi restano leggibili.
