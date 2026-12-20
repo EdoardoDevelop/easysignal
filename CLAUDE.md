@@ -1,0 +1,84 @@
+# CLAUDE.md — EasySignal
+
+App per il rilievo della copertura Wi-Fi camminando, con mappa di calore. Nucleo in Rust, app Android in Kotlin + Jetpack Compose.
+Stato attuale e prossimi passi: [docs/HANDOFF.md](docs/HANDOFF.md). Leggilo all'inizio di ogni sessione.
+
+## Regole di lavoro
+
+- **Lingua**: rispondi in italiano. Commenti nel codice, testi dell'interfaccia, messaggi di commit e PR in italiano.
+- **Progettare prima di costruire**: se la richiesta è un'idea o una nuova funzione grande, proponi e discuti prima di scrivere codice, salvo che l'utente chieda esplicitamente di farla.
+- **Principio non negoziabile**: la posizione non dipende mai dal segnale Wi-Fi. La danno AR, passi e correzioni manuali. Un segnale assente è un dato ("nessuna copertura"), non un errore.
+- **La pianta è facoltativa**: nessuna funzione deve richiederla.
+- Spiega i risultati in modo semplice: l'utente è un tecnico di reti, non uno sviluppatore Android.
+- Non mettere nei file SSID, BSSID, indirizzi o nomi delle reti dei clienti o dei vicini (anche dai CSV di prova).
+
+## Comandi
+
+Ambiente: Windows 11. Il JDK di sistema è Java 8, quindi per Gradle serve il JDK di Android Studio:
+
+```bash
+export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"     # Git Bash
+cd android && ./gradlew assembleDebug --console=plain -q             # compila anche il nucleo Rust
+```
+
+```bash
+cargo test -p easysignal-core         # test del nucleo (mappa di calore)
+cargo check -p easysignal-ffi         # controllo del ponte JNI
+cargo run -p easysignal-core --example heatmap_csv -- rilievo.csv griglia.txt   # mappa di calore da CSV, offline
+```
+
+Telefono di prova collegato via USB (adb in `%LOCALAPPDATA%/Android/Sdk/platform-tools/adb.exe`):
+
+```bash
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb logcat -s EasySignal:* AndroidRuntime:E
+adb shell run-as app.easysignal ls files/rilievi            # archivio dei rilievi
+```
+
+**HyperOS blocca i tocchi simulati** (`adb shell input tap` → SecurityException). Per provare le schermate dell'archivio
+senza toccare il telefono, la versione di debug accetta comandi via intent (vedi `MainActivity.debugIntent`):
+
+```bash
+adb shell am start -S -n app.easysignal/.MainActivity --es apri <id> --ei sezione 0|1|2 --es esporta csv|pdf|jpg
+adb exec-out screencap -p > schermo.png
+```
+
+Usa sempre `-S` (riavvia l'app), altrimenti l'intent non arriva a un'app già aperta. I file esportati finiscono in `cache/export`.
+
+## Architettura
+
+```
+core/          Rust: modello dati, heatmap.rs (IDW su celle da 0,25 m, NaN = non misurato) + 6 test
+ffi-android/   cdylib JNI: Java_app_easysignal_NativeCore_heatmap → [x0, y0, cella, colonne, righe, valori…]
+android/app/src/main/java/app/easysignal/
+  MainActivity.kt      schede Misura / Rilievo / Salvati, permessi, comandi di debug
+  MeasureViewModel.kt  stato condiviso: monitor Wi-Fi, motore di posizione, rilievo, archivio
+  WifiMonitor.kt       RSSI dell'AP connesso ogni 250 ms + scansioni complete + Wi-Fi RTT
+  SurveySession.kt     misure del rilievo agganciate al percorso PER ORA; writeCsv
+  SurveyStore.kt       archivio files/rilievi/<id>.csv + <id>.json (nome, riassunto); lettura CSV per nome di colonna
+  WifiAnalysis.kt      riassunti per AP, qualità, roaming, consigli sui canali
+  ReportRenderer.kt    mappa e grafici canali su Bitmap (android.graphics): stessa immagine per app, JPG e PDF
+  Exporter.kt          CSV / JPG / PDF (PdfDocument) + condivisione via FileProvider
+  SurveyScreen.kt      rilievo dal vivo; SavedScreen.kt archivio e dettaglio (Mappa / Reti / Canali)
+  NativeCore.kt        caricamento libreria Rust
+  position/            PositionEngine (AR + passi + correzione), ArTracker (ARCore), StepTracker, Barometer
+```
+
+Punti da conoscere prima di toccare il codice:
+- **Tempo delle misure**: ogni misura ha l'istante in cui è stata presa (per le scansioni: arrivo − età del risultato). La posizione si calcola dal percorso con `PositionEngine.positionAt(t)`, così una correzione sposta anche le misure già fatte.
+- **AR "di cui fidarsi"**: l'AR si usa solo se è in tracciamento, vede almeno 25 punti (media) e si muove in modo coerente con i passi; si riaggancia dopo 1,2 s di AR buono, senza salti (offset). Le soglie sono in `PositionEngine.companion`.
+- **Passo**: modello di Weinberg (`stepK · escursione^¼`), calibrato dall'AR quando è affidabile.
+- **Formato CSV**: colonne in `SurveySession.CSV_HEADER`. Se aggiungi colonne mettile in fondo: il lettore usa i nomi, quindi i file vecchi restano leggibili.
+- **Scala colori**: `HEAT_STOPS` / `HEAT_COLORS` in SurveyScreen.kt, da −90 a −30 dBm. Usata da app, JPG e PDF.
+- Il thread principale possiede `PositionEngine`: i callback di sensori e AR passano da `viewModelScope.launch(Dispatchers.Main)`.
+
+## Build e versioni
+
+AGP 8.13.2, Gradle 8.14.3, Kotlin 2.2.10, Compose BOM 2025.08.00, compileSdk/targetSdk 36, minSdk 26, ARCore 1.50.0, NDK 27.0.12077973.
+Solo `arm64-v8a`. Il task Gradle `buildRust` chiama `cargo build --target aarch64-linux-android --release` con il linker dell'NDK
+e copia la `.so` in `build/rustJniLibs`. `android/local.properties` (percorso SDK) non va committato.
+
+## Git
+
+- Lavora su un branch per ogni funzione e apri una PR verso `main` (repo privato su GitHub).
+- Commit e push solo quando l'utente lo chiede.

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import app.easysignal.position.ArPose
 import app.easysignal.position.PositionEngine
 import app.easysignal.position.StepTracker
+import app.easysignal.position.Barometer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,8 +45,33 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     val survey = SurveySession(engine)
     private val _survey = MutableStateFlow(SurveyInfo())
     val surveyInfo: StateFlow<SurveyInfo> = _survey
-    val steps = StepTracker(app) { t, yaw -> engine.onStep(t, yaw) }
+    val steps = StepTracker(app) { t, yaw, factor -> engine.onStep(t, yaw, factor) }
+    val barometer = Barometer(app) { h, f -> viewModelScope.launch(Dispatchers.Main) { engine.onAltitude(h, f) } }
     private var stepsRunning = false
+
+    // ---- archivio
+    val store = SurveyStore(app)
+    val exporter = Exporter(app)
+    private val _saved = MutableStateFlow<List<SavedMeta>>(emptyList())
+    val saved: StateFlow<List<SavedMeta>> = _saved
+    /** Rilievo appena salvato, per chiedere il nome. */
+    private val _justSaved = MutableStateFlow<SavedMeta?>(null)
+    val justSaved: StateFlow<SavedMeta?> = _justSaved
+    /** Rilievo da aprire nella scheda Salvati (null = elenco). */
+    val openSaved = MutableStateFlow<String?>(null)
+    /** Sezione del dettaglio da mostrare (0 mappa, 1 reti, 2 canali): usata dai comandi di debug. */
+    val openSection = MutableStateFlow<Int?>(null)
+
+    fun refreshSaved() { viewModelScope.launch(Dispatchers.IO) { _saved.value = store.list() } }
+    fun renameSaved(id: String, name: String) {
+        viewModelScope.launch(Dispatchers.IO) { store.rename(id, name); _saved.value = store.list() }
+    }
+    fun deleteSaved(id: String) {
+        viewModelScope.launch(Dispatchers.IO) { store.delete(id); _saved.value = store.list() }
+        if (openSaved.value == id) openSaved.value = null
+    }
+    fun dismissJustSaved() { _justSaved.value = null }
+    init { refreshSaved() }
 
     val monitor = WifiMonitor(
         context = app,
@@ -53,23 +79,38 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
         onLink = { recorder.link(it); survey.onLink(it); publish(); publishSurvey() },
         onScan = { t, fresh, aps -> recorder.scan(t, fresh, aps); survey.onScan(t, fresh, aps); publish(); publishSurvey() },
         onEvent = { t, text -> recorder.event(t, text) },
+        onRtt = { list -> survey.onRtt(list) },
     )
 
-    fun startSensors() { if (!stepsRunning) { steps.start(); stepsRunning = true } }
-    fun stopSensors() { if (stepsRunning) { steps.stop(); stepsRunning = false } }
+    fun startSensors() { if (!stepsRunning) { steps.start(); barometer.start(); stepsRunning = true } }
+    fun stopSensors() { if (stepsRunning) { steps.stop(); barometer.stop(); stepsRunning = false } }
 
     /** Chiamato dal thread GL a ogni fotogramma AR. */
     fun onArPose(p: ArPose) {
         viewModelScope.launch(Dispatchers.Main) {
-            engine.onArPose(p.t, p.x, p.z, p.forwardYaw, p.tracking, steps.yaw)
+            engine.onArPose(p.t, p.x, p.z, p.forwardYaw, p.tracking, steps.yaw, p.features)
             if (_survey.value.arFailure != p.reason) _survey.value = _survey.value.copy(arFailure = p.reason)
         }
+    }
+
+    fun onArInterrupted() {
+        viewModelScope.launch(Dispatchers.Main) { engine.onArInterrupted() }
     }
 
     fun setArMessage(msg: String?) { _survey.value = _survey.value.copy(arMessage = msg) }
 
     fun toggleSurvey() {
-        if (survey.active) survey.stop() else survey.start(System.currentTimeMillis())
+        if (survey.active) {
+            survey.stop()
+            // salvataggio subito, con un nome automatico: poi si può rinominare
+            runCatching { store.save(survey) }.onSuccess { id ->
+                _saved.value = store.list()
+                _justSaved.value = _saved.value.firstOrNull { it.id == id }
+            }
+        } else {
+            barometer.resetBaseline()
+            survey.start(System.currentTimeMillis())
+        }
         publishSurvey()
     }
 
@@ -79,11 +120,6 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
         correctionCount++
         engine.correctTo(System.currentTimeMillis(), x, y)
         publishSurvey()
-    }
-
-    fun shareSurvey(): Intent? {
-        if (!_survey.value.hasData) return null
-        return share(survey.export(getApplication()))
     }
 
     fun toggleRecording() {

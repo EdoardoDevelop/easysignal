@@ -7,24 +7,34 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
- * Contapassi + direzione.
- * La direzione è quella in cui "guarda" il telefono: la fotocamera se lo tieni in verticale,
- * la parte alta dello schermo se lo tieni piatto.
- * Usa GAME_ROTATION_VECTOR (senza magnetometro): in casa il ferro e gli elettrodomestici
- * disturbano la bussola magnetica molto più della lenta deriva del giroscopio,
- * che comunque viene ricalibrata dall'AR quando c'è.
+ * Contapassi + direzione + ampiezza del passo.
+ *
+ * Direzione: quella in cui "guarda" il telefono (la fotocamera se lo tieni in verticale,
+ * la parte alta dello schermo se lo tieni piatto), da GAME_ROTATION_VECTOR, senza magnetometro:
+ * in casa ferro ed elettrodomestici disturbano la bussola molto più della lenta deriva del giroscopio,
+ * che comunque viene riallineata dall'AR quando c'è.
+ *
+ * Ampiezza: tra un passo e l'altro si registra l'escursione dell'accelerazione (massimo − minimo).
+ * Con il modello di Weinberg la lunghezza del passo è  K · escursione^¼ ; K viene calibrato
+ * dal motore di posizione confrontando i passi con i metri misurati dall'AR.
  */
 class StepTracker(
     context: Context,
-    private val onStep: (t: Long, yaw: Float) -> Unit,
+    private val onStep: (t: Long, yaw: Float, factor: Float) -> Unit,
 ) : SensorEventListener {
     private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val stepSensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+    private val accSensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val rotSensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
         ?: sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
     private val r = FloatArray(9)
+    private var accMin = Float.MAX_VALUE
+    private var accMax = -Float.MAX_VALUE
+    private var accSmooth = SensorManager.GRAVITY_EARTH
 
     /** Ultima direzione nota (radianti, in senso orario), null finché non arriva il sensore. */
     @Volatile var yaw: Float? = null
@@ -34,6 +44,7 @@ class StepTracker(
 
     fun start() {
         rotSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        accSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         stepSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
     }
 
@@ -48,9 +59,25 @@ class StepTracker(
                 yaw = if (abs(camDown) < 0.7f) atan2(-r[2], -r[5])   // in verticale: dove guarda la camera
                       else atan2(r[1], r[4])                          // piatto: dove punta la parte alta
             }
-            Sensor.TYPE_STEP_DETECTOR -> yaw?.let { onStep(System.currentTimeMillis(), it) }
+            Sensor.TYPE_ACCELEROMETER -> {
+                val (ax, ay, az) = Triple(e.values[0], e.values[1], e.values[2])
+                val mag = sqrt(ax * ax + ay * ay + az * az)
+                accSmooth += (mag - accSmooth) * 0.3f   // filtro leggero contro il rumore
+                if (accSmooth < accMin) accMin = accSmooth
+                if (accSmooth > accMax) accMax = accSmooth
+            }
+            Sensor.TYPE_STEP_DETECTOR -> yaw?.let {
+                val pp = if (accMax > accMin) (accMax - accMin).coerceIn(0.5f, 30f) else DEFAULT_PP
+                accMin = Float.MAX_VALUE; accMax = -Float.MAX_VALUE
+                onStep(System.currentTimeMillis(), it, pp.pow(0.25f))
+            }
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    companion object {
+        /** Escursione tipica di un passo normale (m/s²), usata se l'accelerometro non dà dati. */
+        const val DEFAULT_PP = 4f
+    }
 }

@@ -84,7 +84,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
     val tracker = remember(useAr, camOk) { if (useAr && camOk) ArTracker(activity, vm::onArPose) else null }
     DisposableEffect(lifecycle, tracker, stepsOk) {
         fun resume() { if (stepsOk) vm.startSensors(); vm.setArMessage(tracker?.resume()) }
-        fun pause() { vm.stopSensors(); tracker?.pause() }
+        fun pause() { vm.stopSensors(); tracker?.pause(); vm.onArInterrupted() }
         val obs = LifecycleEventObserver { _, e ->
             when (e) { Lifecycle.Event.ON_RESUME -> resume(); Lifecycle.Event.ON_PAUSE -> pause(); else -> {} }
         }
@@ -119,17 +119,26 @@ fun SurveyScreen(vm: MeasureViewModel) {
         }
 
         // ---- anteprima camera (AR) + stato tracciamento
-        Box(Modifier.fillMaxWidth().height(if (tracker != null) 150.dp else 44.dp).clip(RoundedCornerShape(14.dp)).background(SSurface)) {
-            if (tracker != null) AndroidView(factory = { tracker.view }, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxWidth().height(if (tracker != null) 160.dp else 84.dp).clip(RoundedCornerShape(14.dp)).background(SSurface)) {
+            // key: se il tracker viene ricreato (AR spento e riacceso) serve una vista nuova
+            if (tracker != null) key(tracker) { AndroidView(factory = { tracker.view }, modifier = Modifier.fillMaxSize()) }
             Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val (label, color) = when {
                     pos.arTracking -> "AR ok" to Color(0xFF34D399)
+                    tracker != null && pos.arReason != null && pos.arReason != "perso" -> "AR incerto · uso i passi" to Color(0xFFFACC15)
                     tracker != null -> "AR in aggancio · uso i passi" to Color(0xFFFACC15)
                     !arSupported -> "AR non supportato · uso i passi" to Color(0xFFFACC15)
                     else -> "Solo passi" to Color(0xFFFACC15)
                 }
                 Pill(label, color)
                 Pill("± %.1f m".format(pos.uncertaintyM), SMuted)
+                if (tracker != null) Pill("punti ${pos.features}", if (pos.features < 25) Color(0xFFFACC15) else SMuted)
+            }
+            Row(Modifier.align(Alignment.BottomStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Pill("passo %.2f m%s".format(pos.stepLengthM, if (pos.stepCalibrated) " ✓" else ""), if (pos.stepCalibrated) Color(0xFF34D399) else SMuted)
+                if (vm.barometer.available) Pill("piano %+d · %+.1f m".format(pos.floor, pos.heightM), if (pos.floor != 0) Color(0xFF22D3EE) else SMuted)
+                val rttCount = wifi.rtt.size
+                if (rttCount > 0) Pill("RTT $rttCount AP", Color(0xFF22D3EE))
                 if (arSupported && camOk) Pill(if (useAr) "Spegni AR" else "Accendi AR", SInk, onClick = { useAr = !useAr })
             }
         }
@@ -137,6 +146,8 @@ fun SurveyScreen(vm: MeasureViewModel) {
             info.arMessage != null -> info.arMessage
             !camOk && useAr -> "Serve il permesso fotocamera per l'AR."
             !stepsOk -> "Serve il permesso \"Attività fisica\" per contare i passi."
+            tracker != null && !pos.arTracking && pos.arReason != null && pos.arReason != "perso" ->
+                "AR incerto (${pos.arReason}): uso i passi. Inquadra una zona illuminata e con oggetti per riagganciarlo."
             tracker != null && !pos.arTracking && info.arFailure.isNotEmpty() && info.arFailure != "NONE" ->
                 "AR perso (${arReason(info.arFailure)}): uso i passi. Correggi la posizione quando arrivi in un punto che riconosci."
             else -> null
@@ -145,6 +156,25 @@ fun SurveyScreen(vm: MeasureViewModel) {
         if (correcting) Banner("Tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFF123A2C), Color(0xFFA7F3D0))
         val speed = remember(pos.pathVersion) { recentSpeed(vm) }
         if (info.active && speed > 0.8f) Banner("Rallenta: ~%.1f m/s. Il segnale si aggiorna ogni ~2,5 s.".format(speed), Color(0xFF3A1E24), Color(0xFFFECACA))
+
+        // ---- nome del rilievo appena salvato
+        val just by vm.justSaved.collectAsStateWithLifecycle()
+        just?.let { m ->
+            var name by remember(m.id) { mutableStateOf(m.name) }
+            AlertDialog(
+                onDismissRequest = vm::dismissJustSaved,
+                title = { Text("Rilievo salvato") },
+                text = {
+                    Column {
+                        Text("%.1f m · %d misure · %d AP".format(m.distanceM, m.linkCount, m.apCount), color = SMuted, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(name, { name = it }, label = { Text("Nome") }, singleLine = true)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { vm.renameSaved(m.id, name); vm.dismissJustSaved() }) { Text("Salva") } },
+                dismissButton = { TextButton(onClick = { vm.renameSaved(m.id, name); vm.dismissJustSaved(); vm.openSaved.value = m.id }) { Text("Salva e apri") } },
+            )
+        }
 
         // ---- mappa
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -163,8 +193,9 @@ fun SurveyScreen(vm: MeasureViewModel) {
             OutlinedButton(onClick = { correcting = !correcting }, enabled = info.active, modifier = Modifier.weight(1f)) {
                 Text(if (correcting) "Annulla" else "⌖ Correggi")
             }
-            OutlinedButton(onClick = { vm.shareSurvey()?.let { ctx.startActivity(Intent.createChooser(it, "Esporta rilievo")) } },
-                enabled = info.hasData && !info.active) { Text("Esporta") }
+            val saved by vm.saved.collectAsStateWithLifecycle()
+            OutlinedButton(onClick = { vm.openSaved.value = saved.firstOrNull()?.id },
+                enabled = saved.isNotEmpty() && !info.active) { Text("Apri") }
         }
     }
 }
@@ -235,7 +266,7 @@ private fun SurveyMap(
         for (m in vm.survey.link) {
             val p = vm.engine.positionAt(m.t) ?: continue
             if (heat != null) drawCircle(Color.White.copy(alpha = .6f), radius = 3.5f, center = s(p.x, p.y))
-            else drawCircle(rssiColor(m.rssi), radius = 9f, center = s(p.x, p.y))
+            else drawCircle(Color(heatColor(m.rssi.toFloat())), radius = 9f, center = s(p.x, p.y))
         }
         // partenza
         path.firstOrNull()?.let { val o = s(it.x, it.y); drawRect(Color.White, Offset(o.x - 9, o.y - 9), Size(18f, 18f), style = Stroke(4f)) }
@@ -264,10 +295,10 @@ private fun toHeatImage(g: HeatGrid): HeatImage? {
     return HeatImage(bmp.asImageBitmap(), g.x0, g.y0, g.cell, g.cols, g.rows, measured.toFloat() / px.size)
 }
 
-/** Scala continua: −90 rosso → −80 arancio → −70 giallo → −55 e oltre verde. */
-private fun heatColor(dbm: Float): Int {
-    val stops = floatArrayOf(-90f, -80f, -70f, -55f)
-    val cols = intArrayOf(0xFFEF4444.toInt(), 0xFFFB923C.toInt(), 0xFFFACC15.toInt(), 0xFF34D399.toInt())
+/** Scala continua da −90 a −30 dBm: rosso, arancio, giallo, verde chiaro, verde, azzurro (eccellente). */
+fun heatColor(dbm: Float): Int {
+    val stops = HEAT_STOPS
+    val cols = HEAT_COLORS
     if (dbm <= stops.first()) return cols.first()
     if (dbm >= stops.last()) return cols.last()
     val i = (0 until stops.size - 1).first { dbm < stops[it + 1] }
@@ -277,13 +308,19 @@ private fun heatColor(dbm: Float): Int {
     return (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
 }
 
+val HEAT_STOPS = floatArrayOf(-90f, -80f, -70f, -60f, -45f, -30f)
+val HEAT_COLORS = intArrayOf(
+    0xFFEF4444.toInt(), 0xFFFB923C.toInt(), 0xFFFACC15.toInt(),
+    0xFFA3E635.toInt(), 0xFF34D399.toInt(), 0xFF22D3EE.toInt(),
+)
+
 @Composable
 private fun HeatLegend() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("−90", color = SMuted, fontSize = 11.sp)
         Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(
-            androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFEF4444), Color(0xFFFB923C), Color(0xFFFACC15), Color(0xFF34D399)))))
-        Text("−55 dBm", color = SMuted, fontSize = 11.sp)
+            androidx.compose.ui.graphics.Brush.horizontalGradient(HEAT_COLORS.map { Color(it) })))
+        Text("−30 dBm", color = SMuted, fontSize = 11.sp)
         Text("vuoto = non misurato", color = SMuted, fontSize = 11.sp)
     }
 }

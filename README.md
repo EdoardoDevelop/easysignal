@@ -4,8 +4,9 @@
 
 Rilievo della copertura Wi-Fi camminando, con mappa di calore. **La pianta è facoltativa.**
 
-> Stato: **prototipo**. L'app Android misura il Wi-Fi, segue la posizione (ARCore + contapassi,
-> correzione a tocco) e disegna la mappa di calore calcolata dal nucleo Rust.
+> Stato: **prototipo avanzato**. L'app Android misura il Wi-Fi, segue la posizione (ARCore + contapassi,
+> correzione a tocco), disegna la mappa di calore calcolata dal nucleo Rust, salva i rilievi in un archivio,
+> analizza reti e canali ed esporta in CSV, PDF e JPG. Stato dettagliato e prossimi passi: [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## Compilare l'app Android
 
@@ -47,7 +48,7 @@ Se il segnale sparisce, il rilievo continua e quel punto viene registrato come "
 ```
 core/            nucleo Rust condiviso (modello dati, mappa di calore)
 ffi-android/     collegamento JNI tra il nucleo Rust e l'app Android
-android/         app Android (prototipo: misura, posizione AR + passi, mappa di calore)
+android/         app Android: misura, posizione AR + passi, mappa di calore, archivio, esportazioni
 tools/icon/      generatore dell'icona Android dal logo
 docs/design/     schermate: apri schermate.html nel browser
 docs/brand/      logo e colori: apri logo.html nel browser
@@ -55,5 +56,7 @@ docs/brand/      logo e colori: apri logo.html nel browser
 
 ## Documenti di progetto
 
+- [Passaggio di consegne: stato e prossimi passi](docs/HANDOFF.md)
+- [Istruzioni per Claude Code](CLAUDE.md)
 - [Schermate Android](docs/design/schermate.html)
 - [Logo e colori](docs/brand/logo.html)
