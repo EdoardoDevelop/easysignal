@@ -4,7 +4,18 @@
 
 Rilievo della copertura Wi-Fi camminando, con mappa di calore. **La pianta è facoltativa.**
 
-> Stato: **progettazione**. Ancora nessuna app funzionante.
+> Stato: **prototipo**. L'app Android misura il Wi-Fi, segue la posizione (ARCore + contapassi,
+> correzione a tocco) e disegna la mappa di calore calcolata dal nucleo Rust.
+
+## Compilare l'app Android
+
+Servono Android SDK + NDK 27, Rust con il target `aarch64-linux-android` (`rustup target add aarch64-linux-android`)
+e il JDK di Android Studio. Gradle compila da solo il nucleo Rust prima dell'app:
+
+```
+cd android
+./gradlew assembleDebug
+```
 
 ## Il principio
 
@@ -28,14 +39,16 @@ Se il segnale sparisce, il rilievo continua e quel punto viene registrato come "
 ## Vincoli di Android da gestire
 
 - **Limitazione scansioni**: 4 scansioni complete ogni 2 minuti. Si disattiva in Opzioni sviluppatore → "Limitazione scansione Wi-Fi". L'app lo rileva e guida l'utente.
-- L'RSSI dell'AP connesso si legge senza limiti, anche più volte al secondo.
+- L'RSSI dell'AP connesso si legge senza limiti, ma sul POCO F8 Pro il valore cambia solo ogni ~2,4 s; una scansione completa dura ~6 s anche senza limitazione (prova del 20/12/2026). Per questo ogni misura viene agganciata al percorso tramite l'ora in cui è stata presa.
 - Servono il permesso di posizione e la localizzazione attiva.
 
 ## Struttura
 
 ```
-core/            nucleo Rust condiviso (modello dati, mappa di calore, formato progetto)
-android/         app Android (da creare)
+core/            nucleo Rust condiviso (modello dati, mappa di calore)
+ffi-android/     collegamento JNI tra il nucleo Rust e l'app Android
+android/         app Android (prototipo: misura, posizione AR + passi, mappa di calore)
+tools/icon/      generatore dell'icona Android dal logo
 docs/design/     schermate: apri schermate.html nel browser
 docs/brand/      logo e colori: apri logo.html nel browser
 ```

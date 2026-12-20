@@ -1,0 +1,16 @@
+[package]
+name = "easysignal-ffi"
+description = "Collegamento JNI tra easysignal-core e l'app Android."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "easysignal_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+easysignal-core = { path = "../core" }
+jni = { version = "0.21", default-features = false }
+
+

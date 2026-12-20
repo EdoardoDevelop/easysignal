@@ -1,0 +1,306 @@
+package app.easysignal
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import android.graphics.Bitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.easysignal.position.ArPose
+import app.easysignal.position.ArTracker
+import app.easysignal.position.PosSource
+import kotlin.math.hypot
+import kotlin.math.max
+
+private val SNavy = Color(0xFF0B1726)
+private val SSurface = Color(0xFF12233A)
+private val SLine = Color(0xFF243B58)
+private val SInk = Color(0xFFE8EEF5)
+private val SMuted = Color(0xFF8FA3B8)
+
+@Composable
+fun SurveyScreen(vm: MeasureViewModel) {
+    val ctx = LocalContext.current
+    val activity = ctx as Activity
+    val pos by vm.engine.state.collectAsStateWithLifecycle()
+    val info by vm.surveyInfo.collectAsStateWithLifecycle()
+    val wifi by vm.monitor.state.collectAsStateWithLifecycle()
+
+    // ---- permessi camera (AR) e attività fisica (contapassi)
+    fun granted(p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
+    val activityPerm = if (Build.VERSION.SDK_INT >= 29) Manifest.permission.ACTIVITY_RECOGNITION else null
+    var camOk by remember { mutableStateOf(granted(Manifest.permission.CAMERA)) }
+    var stepsOk by remember { mutableStateOf(activityPerm == null || granted(activityPerm)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        camOk = granted(Manifest.permission.CAMERA)
+        stepsOk = activityPerm == null || granted(activityPerm)
+    }
+    LaunchedEffect(Unit) {
+        val need = listOfNotNull(Manifest.permission.CAMERA.takeUnless { camOk }, activityPerm?.takeUnless { stepsOk })
+        if (need.isNotEmpty()) launcher.launch(need.toTypedArray())
+    }
+
+    val arSupported = remember { ArTracker.isSupported(ctx) }
+    var useAr by remember { mutableStateOf(arSupported) }
+    LaunchedEffect(arSupported) { vm.engine.setArAvailable(arSupported) }
+
+    // ---- sensori: contapassi sempre, AR se scelto
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val tracker = remember(useAr, camOk) { if (useAr && camOk) ArTracker(activity, vm::onArPose) else null }
+    DisposableEffect(lifecycle, tracker, stepsOk) {
+        fun resume() { if (stepsOk) vm.startSensors(); vm.setArMessage(tracker?.resume()) }
+        fun pause() { vm.stopSensors(); tracker?.pause() }
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) { Lifecycle.Event.ON_RESUME -> resume(); Lifecycle.Event.ON_PAUSE -> pause(); else -> {} }
+        }
+        lifecycle.addObserver(obs)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resume()
+        if (tracker == null) vm.onArPose(ArPose(System.currentTimeMillis(), 0f, 0f, 0f, false, "AR spento"))
+        onDispose { lifecycle.removeObserver(obs); pause(); tracker?.close() }
+    }
+
+    var correcting by remember { mutableStateOf(false) }
+    var showHeat by remember { mutableStateOf(false) }
+
+    // mappa di calore: ricalcolata (nel nucleo Rust, fuori dal thread principale) quando arrivano misure o correzioni
+    val heat by produceState<HeatImage?>(null, showHeat, info.linkSamples, vm.correctionCount, info.startedAt) {
+        if (!showHeat) { value = null; return@produceState }
+        val pts = vm.survey.link.mapNotNull { m -> vm.engine.positionAt(m.t)?.let { Triple(it.x, it.y, m.rssi.toFloat()) } }
+        value = withContext(Dispatchers.Default) { NativeCore.heatmap(pts)?.let(::toHeatImage) }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // ---- intestazione: segnale e stato
+        Row(verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                val l = wifi.link
+                Text(l?.let { "${it.ssid} · ${bandOf(it.frequencyMhz)}" } ?: "Non connesso", color = SMuted, fontSize = 12.sp)
+                Text(l?.let { "${it.rssi} dBm" } ?: "—", color = l?.let { rssiColor(it.rssi) } ?: SMuted, fontSize = 34.sp, fontWeight = FontWeight.Light)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("misure ${info.linkSamples} · AP ${info.scanSamples}", color = SInk, fontSize = 13.sp)
+                Text("passi ${pos.steps}", color = SMuted, fontSize = 12.sp)
+            }
+        }
+
+        // ---- anteprima camera (AR) + stato tracciamento
+        Box(Modifier.fillMaxWidth().height(if (tracker != null) 150.dp else 44.dp).clip(RoundedCornerShape(14.dp)).background(SSurface)) {
+            if (tracker != null) AndroidView(factory = { tracker.view }, modifier = Modifier.fillMaxSize())
+            Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val (label, color) = when {
+                    pos.arTracking -> "AR ok" to Color(0xFF34D399)
+                    tracker != null -> "AR in aggancio · uso i passi" to Color(0xFFFACC15)
+                    !arSupported -> "AR non supportato · uso i passi" to Color(0xFFFACC15)
+                    else -> "Solo passi" to Color(0xFFFACC15)
+                }
+                Pill(label, color)
+                Pill("± %.1f m".format(pos.uncertaintyM), SMuted)
+                if (arSupported && camOk) Pill(if (useAr) "Spegni AR" else "Accendi AR", SInk, onClick = { useAr = !useAr })
+            }
+        }
+        val warn = when {
+            info.arMessage != null -> info.arMessage
+            !camOk && useAr -> "Serve il permesso fotocamera per l'AR."
+            !stepsOk -> "Serve il permesso \"Attività fisica\" per contare i passi."
+            tracker != null && !pos.arTracking && info.arFailure.isNotEmpty() && info.arFailure != "NONE" ->
+                "AR perso (${arReason(info.arFailure)}): uso i passi. Correggi la posizione quando arrivi in un punto che riconosci."
+            else -> null
+        }
+        warn?.let { Banner(it, Color(0xFF3A3316), Color(0xFFFEF08A)) }
+        if (correcting) Banner("Tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFF123A2C), Color(0xFFA7F3D0))
+        val speed = remember(pos.pathVersion) { recentSpeed(vm) }
+        if (info.active && speed > 0.8f) Banner("Rallenta: ~%.1f m/s. Il segnale si aggiorna ogni ~2,5 s.".format(speed), Color(0xFF3A1E24), Color(0xFFFECACA))
+
+        // ---- mappa
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = !showHeat, onClick = { showHeat = false }, label = { Text("Percorso") })
+            FilterChip(selected = showHeat, onClick = { showHeat = true }, label = { Text("Mappa di calore") })
+            if (showHeat) heat?.let { Text("misurato %d%%".format((it.coverage * 100).toInt()), color = SMuted, fontSize = 12.sp) }
+        }
+        SurveyMap(vm, pos.pathVersion, info.version, correcting, if (showHeat) heat else null, Modifier.weight(1f)) { x, y ->
+            vm.correctTo(x, y); correcting = false
+        }
+        if (showHeat) HeatLegend()
+
+        // ---- comandi
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+            Button(onClick = vm::toggleSurvey, modifier = Modifier.weight(1f)) { Text(if (info.active) "Ferma" else "Avvia rilievo") }
+            OutlinedButton(onClick = { correcting = !correcting }, enabled = info.active, modifier = Modifier.weight(1f)) {
+                Text(if (correcting) "Annulla" else "⌖ Correggi")
+            }
+            OutlinedButton(onClick = { vm.shareSurvey()?.let { ctx.startActivity(Intent.createChooser(it, "Esporta rilievo")) } },
+                enabled = info.hasData && !info.active) { Text("Esporta") }
+        }
+    }
+}
+
+private fun recentSpeed(vm: MeasureViewModel): Float {
+    val path = vm.engine.pathSnapshot()
+    if (path.size < 2) return 0f
+    val last = path.last()
+    val from = path.lastOrNull { last.t - it.t >= 3_000 } ?: return 0f
+    return hypot(last.x - from.x, last.y - from.y) / ((last.t - from.t) / 1000f)
+}
+
+private fun arReason(r: String) = when (r) {
+    "INSUFFICIENT_LIGHT" -> "poca luce"
+    "INSUFFICIENT_FEATURES" -> "superfici troppo uniformi"
+    "EXCESSIVE_MOTION" -> "movimento troppo veloce"
+    "CAMERA_UNAVAILABLE" -> "camera occupata"
+    "BAD_STATE" -> "errore interno"
+    "AR spento" -> "spento"
+    else -> r.lowercase()
+}
+
+@Composable
+private fun SurveyMap(
+    vm: MeasureViewModel, pathVersion: Int, dataVersion: Int, correcting: Boolean, heat: HeatImage?,
+    modifier: Modifier, onTap: (Float, Float) -> Unit,
+) {
+    // trasformazione mondo (metri) → schermo, ricalcolata a ogni disegno
+    var view by remember { mutableStateOf(MapView(0f, 0f, 1f)) }
+    Canvas(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1D31))
+            .pointerInput(correcting) {
+                if (correcting) detectTapGestures { o -> val v = view; onTap((o.x - v.ox) / v.k, (o.y - v.oy) / v.k) }
+            },
+    ) {
+        @Suppress("UNUSED_EXPRESSION") pathVersion; dataVersion // ridisegna quando cambiano
+        val path = vm.engine.pathSnapshot()
+        val pos = vm.engine.state.value
+        val xs = path.map { it.x } + pos.x; val ys = path.map { it.y } + pos.y
+        val minX = xs.min() - 1.5f; val maxX = xs.max() + 1.5f
+        val minY = ys.min() - 1.5f; val maxY = ys.max() + 1.5f
+        val spanX = max(maxX - minX, 8f); val spanY = max(maxY - minY, 8f)
+        val k = minOf(size.width / spanX, size.height / spanY)
+        val cx = (minX + maxX) / 2; val cy = (minY + maxY) / 2
+        val v = MapView(size.width / 2 - cx * k, size.height / 2 - cy * k, k).also { view = it }
+        fun s(x: Float, y: Float) = Offset(x * v.k + v.ox, y * v.k + v.oy)
+
+        // griglia di 1 m
+        val gx0 = kotlin.math.floor((-v.ox) / k).toInt(); val gx1 = kotlin.math.ceil((size.width - v.ox) / k).toInt()
+        val gy0 = kotlin.math.floor((-v.oy) / k).toInt(); val gy1 = kotlin.math.ceil((size.height - v.oy) / k).toInt()
+        for (gx in gx0..gx1) drawLine(SLine.copy(alpha = .5f), s(gx.toFloat(), gy0.toFloat()), s(gx.toFloat(), gy1.toFloat()), 1f)
+        for (gy in gy0..gy1) drawLine(SLine.copy(alpha = .5f), s(gx0.toFloat(), gy.toFloat()), s(gx1.toFloat(), gy.toFloat()), 1f)
+
+        // mappa di calore sotto al percorso (celle non misurate trasparenti)
+        heat?.let { h ->
+            val o = s(h.x0, h.y0)
+            drawImage(h.image, srcOffset = IntOffset.Zero, srcSize = IntSize(h.cols, h.rows),
+                dstOffset = IntOffset(o.x.toInt(), o.y.toInt()),
+                dstSize = IntSize((h.cols * h.cell * k).toInt(), (h.rows * h.cell * k).toInt()),
+                alpha = 0.85f, filterQuality = FilterQuality.Low)
+        }
+        // percorso (tratteggio giallo dove la posizione veniva dai soli passi)
+        for (i in 1 until path.size) {
+            val a = path[i - 1]; val b = path[i]
+            drawLine(if (b.source == PosSource.STEPS) Color(0x99FACC15) else Color(0x55FFFFFF), s(a.x, a.y), s(b.x, b.y), 3f)
+        }
+        // misure dell'AP connesso, posizionate per ora sul percorso
+        for (m in vm.survey.link) {
+            val p = vm.engine.positionAt(m.t) ?: continue
+            if (heat != null) drawCircle(Color.White.copy(alpha = .6f), radius = 3.5f, center = s(p.x, p.y))
+            else drawCircle(rssiColor(m.rssi), radius = 9f, center = s(p.x, p.y))
+        }
+        // partenza
+        path.firstOrNull()?.let { val o = s(it.x, it.y); drawRect(Color.White, Offset(o.x - 9, o.y - 9), Size(18f, 18f), style = Stroke(4f)) }
+        // posizione attuale e incertezza
+        val c = s(pos.x, pos.y)
+        drawCircle(Color.White.copy(alpha = .12f), radius = max(pos.uncertaintyM * k, 14f), center = c)
+        drawCircle(Color.White, radius = 12f, center = c)
+        drawCircle(SNavy, radius = 12f, center = c, style = Stroke(5f))
+        // scala
+        drawLine(SMuted, Offset(16f, size.height - 18f), Offset(16f + k, size.height - 18f), 4f)
+    }
+}
+
+/** Mappa di calore pronta da disegnare: 1 pixel = 1 cella. */
+class HeatImage(val image: ImageBitmap, val x0: Float, val y0: Float, val cell: Float, val cols: Int, val rows: Int, val coverage: Float)
+
+private fun toHeatImage(g: HeatGrid): HeatImage? {
+    if (g.cols <= 0 || g.rows <= 0) return null
+    val px = IntArray(g.cols * g.rows)
+    var measured = 0
+    for (i in px.indices) {
+        val v = g.values[i]
+        if (v.isNaN()) px[i] = 0 else { px[i] = heatColor(v); measured++ }
+    }
+    val bmp = Bitmap.createBitmap(px, g.cols, g.rows, Bitmap.Config.ARGB_8888)
+    return HeatImage(bmp.asImageBitmap(), g.x0, g.y0, g.cell, g.cols, g.rows, measured.toFloat() / px.size)
+}
+
+/** Scala continua: −90 rosso → −80 arancio → −70 giallo → −55 e oltre verde. */
+private fun heatColor(dbm: Float): Int {
+    val stops = floatArrayOf(-90f, -80f, -70f, -55f)
+    val cols = intArrayOf(0xFFEF4444.toInt(), 0xFFFB923C.toInt(), 0xFFFACC15.toInt(), 0xFF34D399.toInt())
+    if (dbm <= stops.first()) return cols.first()
+    if (dbm >= stops.last()) return cols.last()
+    val i = (0 until stops.size - 1).first { dbm < stops[it + 1] }
+    val f = (dbm - stops[i]) / (stops[i + 1] - stops[i])
+    fun ch(c: Int, sh: Int) = (c shr sh) and 0xFF
+    fun mix(sh: Int) = (ch(cols[i], sh) + (ch(cols[i + 1], sh) - ch(cols[i], sh)) * f).toInt()
+    return (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+}
+
+@Composable
+private fun HeatLegend() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("−90", color = SMuted, fontSize = 11.sp)
+        Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(
+            androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFEF4444), Color(0xFFFB923C), Color(0xFFFACC15), Color(0xFF34D399)))))
+        Text("−55 dBm", color = SMuted, fontSize = 11.sp)
+        Text("vuoto = non misurato", color = SMuted, fontSize = 11.sp)
+    }
+}
+
+private data class MapView(val ox: Float, val oy: Float, val k: Float)
+
+@Composable
+private fun Pill(text: String, color: Color, onClick: (() -> Unit)? = null) {
+    val m = Modifier.background(Color(0xE60B1726), RoundedCornerShape(99.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
+    if (onClick != null) {
+        Box(Modifier.clip(RoundedCornerShape(99.dp)).then(Modifier.pointerInput(Unit) { detectTapGestures { onClick() } }).then(m)) {
+            Text(text, color = color, fontSize = 12.sp)
+        }
+    } else Box(m) { Text(text, color = color, fontSize = 12.sp) }
+}
+
+@Composable
+private fun Banner(text: String, bg: Color, fg: Color) {
+    Text(text, color = fg, fontSize = 12.5.sp, modifier = Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).padding(10.dp))
+}
