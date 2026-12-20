@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generato da tools/icon/gen_android_icon.py: non modificare a mano. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M56.93,43.12 A7.02,7.02 0 0,1 63.95,50.14"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="3.51"
+        android:strokeLineCap="round" android:fillColor="#00000000"/>
+    <path android:pathData="M56.93,37.03 A13.11,13.11 0 0,1 70.03,50.14"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="3.51"
+        android:strokeLineCap="round" android:fillColor="#00000000"/>
+    <path android:pathData="M56.93,30.95 A19.19,19.19 0 0,1 76.12,50.14"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="3.51"
+        android:strokeLineCap="round" android:fillColor="#00000000"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M30.36,76.35 a1.52,1.52 0 1,0 3.04,0 a1.52,1.52 0 1,0 -3.04,0 Z M33.11,71.74 a1.52,1.52 0 1,0 3.04,0 a1.52,1.52 0 1,0 -3.04,0 Z M36.87,67.9 a1.52,1.52 0 1,0 3.04,0 a1.52,1.52 0 1,0 -3.04,0 Z M41.16,64.65 a1.52,1.52 0 1,0 3.04,0 a1.52,1.52 0 1,0 -3.04,0 Z M45.39,61.33 a1.52,1.52 0 1,0 3.04,0 a1.52,1.52 0 1,0 -3.04,0 Z M49.26,57.59 a1.52,1.52 0 1,0 3.04,0 a1.52,1.52 0 1,0 -3.04,0 Z M52.68,53.43 a1.52,1.52 0 1,0 3.04,0 a1.52,1.52 0 1,0 -3.04,0 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M53.41,50.14 a3.51,3.51 0 1,0 7.02,0 a3.51,3.51 0 1,0 -7.02,0 Z"/>
+</vector>
