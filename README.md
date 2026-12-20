@@ -23,6 +23,7 @@ Se il segnale sparisce, il rilievo continua e quel punto viene registrato come "
 | Pianta | Facoltativa: si aggiunge prima, durante o dopo, e si allinea ai punti |
 | Mappa di calore | Calcolata solo vicino ai punti misurati; altrove "non misurato" (grigio) |
 | Dati | Salvati sempre tutti gli AP visti, con posizione e fonte della posizione |
+| Logo | **A · Percorso**: passi tratteggiati verso l'AP, onde nei colori della mappa di calore ([logo.svg](docs/brand/logo.svg)) |
 
 ## Vincoli di Android da gestire
 
