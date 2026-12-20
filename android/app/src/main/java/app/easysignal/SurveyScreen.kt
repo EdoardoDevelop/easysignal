@@ -50,6 +50,8 @@ import app.easysignal.position.ArPose
 import app.easysignal.position.ArTracker
 import app.easysignal.position.PathPoint
 import app.easysignal.position.PosSource
+import app.easysignal.position.PositionEngine
+import app.easysignal.position.TorchMode
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -136,6 +138,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
             if (tracker != null) key(tracker) { AndroidView(factory = { tracker.view }, modifier = Modifier.fillMaxSize()) }
             Row(Modifier.padding(8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val (label, color) = when {
+                    pos.arTracking && pos.arReason != null -> "AR ok · pochi punti" to Color(0xFFFACC15)
                     pos.arTracking -> "AR ok" to Color(0xFF34D399)
                     tracker != null && pos.arReason != null && pos.arReason != "perso" -> "AR incerto · uso i passi" to Color(0xFFFACC15)
                     tracker != null -> "AR in aggancio · uso i passi" to Color(0xFFFACC15)
@@ -144,7 +147,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 }
                 Pill(label, color)
                 Pill("± %.1f m".format(pos.uncertaintyM), SMuted)
-                if (tracker != null) Pill("punti ${pos.features}", if (pos.features < 25) Color(0xFFFACC15) else SMuted)
+                if (tracker != null) Pill("punti ${pos.features}", if (pos.features < PositionEngine.MIN_FEATURES) Color(0xFFFACC15) else SMuted)
                 if (net.latencyOn) Pill("ping " + (net.lastGatewayMs?.let { "%.0f".format(it) } ?: "–") + " / " +
                     (net.lastInternetMs?.let { "%.0f ms".format(it) } ?: "– ms"), latencyColor(net.lastGatewayMs))
             }
@@ -153,6 +156,13 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 if (vm.barometer.available) Pill("piano %+d · %+.1f m".format(pos.floor, pos.heightM), if (pos.floor != 0) Color(0xFF22D3EE) else SMuted)
                 val rttCount = wifi.rtt.size
                 if (rttCount > 0) Pill("RTT $rttCount AP", Color(0xFF22D3EE))
+                if (tracker != null) {
+                    val torch by tracker.torchOn.collectAsStateWithLifecycle()
+                    var mode by remember(tracker) { mutableStateOf(tracker.torchMode) }
+                    Pill("🔦 " + when (mode) { TorchMode.AUTO -> if (torch) "auto · accesa" else "auto"; TorchMode.ON -> "accesa"; TorchMode.OFF -> "spenta" },
+                        if (torch) Color(0xFFFACC15) else SInk,
+                        onClick = { mode = when (mode) { TorchMode.AUTO -> TorchMode.ON; TorchMode.ON -> TorchMode.OFF; TorchMode.OFF -> TorchMode.AUTO }; tracker.torchMode = mode })
+                }
                 if (arSupported && camOk) Pill(if (useAr) "Spegni AR" else "Accendi AR", SInk, onClick = { useAr = !useAr })
             }
         }
@@ -160,8 +170,6 @@ fun SurveyScreen(vm: MeasureViewModel) {
             info.arMessage != null -> info.arMessage
             !camOk && useAr -> "Serve il permesso fotocamera per l'AR."
             !stepsOk -> "Serve il permesso \"Attività fisica\" per contare i passi."
-            tracker != null && !pos.arTracking && pos.arReason != null && pos.arReason != "perso" ->
-                "AR incerto (${pos.arReason}): uso i passi. Inquadra una zona illuminata e con oggetti per riagganciarlo."
             tracker != null && !pos.arTracking && info.arFailure.isNotEmpty() && info.arFailure != "NONE" ->
                 "AR perso (${arReason(info.arFailure)}): uso i passi. Correggi la posizione quando arrivi in un punto che riconosci."
             else -> null

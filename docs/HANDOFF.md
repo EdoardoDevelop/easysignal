@@ -52,6 +52,14 @@ Su `main` (PR #1 unita): prototipo di misura, posizione AR + passi, mappa di cal
   salvata come `<id>_pianta.png` + posizione nel `.json`; sotto la mappa in app, PDF e JPG e sulla mappa dal vivo se si riprende.
 - **Release**: firma letta da `keystore.properties` fuori dal repository (vedi `android/app/build.gradle.kts`).
 
+### Correzioni dopo le prove sul campo (20/12 sera, versioni 0.2.1–0.2.5, branch `fix/precisione-ar-torcia`)
+- Il controllo anti-salto della 0.2.0 (punti < 25, movimento incoerente con i passi) staccava l'AR di continuo e lo
+  riagganciava "da dove siamo": con i passi a 0 ogni distacco perdeva metri. Tornati al comportamento del prototipo
+  (coordinate ARCore sempre) più l'assorbimento dei soli scatti con pochi punti.
+- Passi dall'accelerometro; torcia automatica con pulsante 🔦 (auto / accesa / spenta).
+- Prova finale (0.2.5): andata e ritorno sovrapposti, arrivo a ~1 m dalla partenza su ~25–30 m; l'errore viene
+  dal tratto buio (1–3 lux) con la torcia spenta a mano. Da rifare con la torcia su "auto".
+
 ## Cosa è verificato e cosa no
 
 Verificato sul telefono (20/12/2026):
