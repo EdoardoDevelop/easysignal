@@ -1,5 +1,7 @@
 package app.easysignal.position
 
+import android.util.Log
+
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.cos
@@ -72,6 +74,8 @@ class PositionEngine {
     private var featEma = -1f                  // punti visibili, media mobile
     private var goodSince = 0L                 // da quando l'AR è di nuovo buono
     private val arHist = ArrayDeque<Triple<Long, Float, Float>>()   // posizioni AR grezze recenti
+    private var lostAt = 0L                                          // quando l'AR si è perso
+    private var hasArRef = false                                     // il riferimento AR attuale è valido
     private val stepTimes = ArrayDeque<Long>()                       // passi recenti
     /** Perché l'AR non è usato in questo momento (null = AR in uso o non ancora agganciato). */
     var arReason: String? = null; private set
@@ -82,7 +86,7 @@ class PositionEngine {
     val arEvents = ArrayList<Triple<Long, PathPoint, String>>()
 
     fun reset(nowMs: Long) {
-        path.clear(); x = 0f; y = 0f; arOffX = 0f; arOffY = 0f
+        path.clear(); x = 0f; y = 0f; arOffX = 0f; arOffY = 0f; hasArRef = false
         arWasTracking = false; headingOffset = null; anchorIndex = 0; driftM = 0f; version++
         arJumps.clear(); arEvents.clear(); arHist.clear(); stepTimes.clear(); goodSince = 0
         calibX = Float.NaN; floor = 0; heightM = 0f
@@ -101,7 +105,7 @@ class PositionEngine {
         path.clear(); path.addAll(old.sortedBy { it.t })
         val last = path.lastOrNull() ?: PathPoint(nowMs, 0f, 0f, PosSource.MANUAL)
         x = last.x; y = last.y; floor = last.floor
-        arOffX = 0f; arOffY = 0f; arWasTracking = false; headingOffset = null; driftM = 0f
+        arOffX = 0f; arOffY = 0f; arWasTracking = false; hasArRef = false; headingOffset = null; driftM = 0f
         arJumps.clear(); arEvents.clear(); arHist.clear(); stepTimes.clear(); goodSince = 0; calibX = Float.NaN
         path += PathPoint(nowMs, x, y, PosSource.MANUAL, floor)   // inizio del tratto nuovo
         anchorIndex = path.lastIndex
@@ -131,52 +135,47 @@ class PositionEngine {
      * [forwardYaw] = direzione in cui guarda la camera, in radianti, nel riferimento AR.
      * [features] = punti visivi che l'AR sta seguendo in questo fotogramma (qualità del tracciamento).
      *
-     * L'AR è considerato affidabile solo se: è in tracciamento, vede abbastanza punti
-     * (al buio o davanti a un muro vicino ne vede pochissimi) e il suo spostamento è coerente
-     * con i passi. Quando non è affidabile si usano i passi; si torna all'AR solo dopo
-     * [AR_STABLE_MS] di AR di nuovo buono, riagganciandolo senza salti.
+     * Finché ARCore è in tracciamento si usano le sue coordinate, che sono la cosa più precisa che abbiamo:
+     * un calo momentaneo dei punti visibili (girandosi, davanti a un muro) non lo stacca. Gli spostamenti
+     * impossibili tra due fotogrammi (i "salti") vengono assorbiti; quando ARCore si perde davvero si usano
+     * i passi e alla ripresa si torna al suo riferimento, se è credibile.
      */
     fun onArPose(t: Long, arX: Float, arZ: Float, forwardYaw: Float, tracking: Boolean, compassYaw: Float?, features: Int = 999) {
         featEma = if (featEma < 0) features.toFloat() else featEma + (features - featEma) * 0.15f
-        if (tracking) { arHist.addLast(Triple(t, arX, arZ)); while (arHist.size > 2 && t - arHist.first().first > CHECK_WINDOW_MS) arHist.removeFirst() }
-        else arHist.clear()
-        while (stepTimes.isNotEmpty() && t - stepTimes.first() > CHECK_WINDOW_MS) stepTimes.removeFirst()
-
-        val reason = when {
-            !tracking -> "perso"
-            featEma < MIN_FEATURES -> "pochi punti visibili (buio o muro vicino)"
-            implausibleMotion() -> "movimento incoerente con i passi"
-            else -> null
-        }
-        if (reason != null) {
-            goodSince = 0
-            calibX = Float.NaN
+        if (!tracking) {
             if (arWasTracking) {
-                arWasTracking = false
-                if (reason == "movimento incoerente con i passi") rollBack(t - CHECK_WINDOW_MS)
-                arEvents += Triple(t, PathPoint(t, x, y, PosSource.STEPS), reason)
+                Log.i("EasySignal", "AR perso (punti ${featEma.toInt()}, passi ${_state.value.steps})")
+                arWasTracking = false; lostAt = t
+                arEvents += Triple(t, PathPoint(t, x, y, PosSource.STEPS), "perso")
                 publish(PosSource.STEPS)
             }
-            arReason = reason
-            lastArT = t; lastArX = arX; lastArY = arZ
+            arReason = "perso"
             return
         }
-        arReason = null
+        arReason = if (featEma < MIN_FEATURES) "pochi punti visibili (buio o muro vicino)" else null
         if (!arWasTracking) {
-            // aspetta che l'AR resti buono per un po' prima di fidarsi di nuovo
-            if (goodSince == 0L) goodSince = t
-            if (t - goodSince < AR_STABLE_MS) { lastArT = t; lastArX = arX; lastArY = arZ; publish(_state.value.source); return }
-            // riaggancio: nessun salto, l'AR riparte da dove siamo
-            arOffX = x - arX; arOffY = y - arZ
-            arWasTracking = true
+            // Ripresa. Le coordinate di ARCore restano coerenti tra una perdita e l'altra (stessa sessione):
+            // se la nuova posizione AR è credibile rispetto all'ultima, si continua con lo stesso riferimento,
+            // così la stima fatta con i passi nel frattempo non sposta il percorso. Si riaggancia "da dove siamo"
+            // solo al primo aggancio, dopo una pausa o se l'AR nel frattempo è saltato.
+            val gap = ((t - lostAt).coerceAtLeast(0)) / 1000f
+            val credible = hasArRef && hypot(arX - lastArX, arZ - lastArY) <= gap * MAX_WALK_MPS + 1.0f
+            if (!credible) { arOffX = x - arX; arOffY = y - arZ }
+            arWasTracking = true; hasArRef = true
+            Log.i("EasySignal", "AR ripreso ${if (credible) "nel suo riferimento" else "da dove siamo"} (punti ${featEma.toInt()}, passi ${_state.value.steps})")
         } else {
-            // ARCore a volte "si riposiziona" di colpo pur restando in tracciamento:
-            // uno spostamento impossibile a piedi viene assorbito, la posizione resta continua.
+            // ARCore a volte "si riposiziona" di colpo pur restando in tracciamento (al buio, davanti a un muro):
+            // uno spostamento impossibile tra due fotogrammi viene assorbito, la posizione resta continua.
             val dt = ((t - lastArT).coerceAtLeast(1)) / 1000f
             val jump = hypot(arX - lastArX, arZ - lastArY)
+            // Solo quando l'AR vede poco (buio, muro vicino) uno scatto è un errore. Quando vede bene è ARCore
+            // che corregge la propria deriva: va accettato, altrimenti la deriva resta nel percorso.
             if (jump > MAX_JUMP_M && jump / dt > MAX_SPEED_MPS) {
-                arOffX += lastArX - arX; arOffY += lastArY - arZ
-                arJumps += Triple(t, PathPoint(t, x, y, PosSource.AR), jump)
+                if (featEma < JUMP_TRUST_FEATURES) {
+                    arOffX += lastArX - arX; arOffY += lastArY - arZ
+                    arJumps += Triple(t, PathPoint(t, x, y, PosSource.AR), jump)
+                    Log.i("EasySignal", "salto AR assorbito: %.2f m in %.0f ms (punti %d)".format(jump, dt * 1000, featEma.toInt()))
+                } else Log.i("EasySignal", "correzione AR accettata: %.2f m (punti %d)".format(jump, featEma.toInt()))
             }
         }
         lastArT = t; lastArX = arX; lastArY = arZ
@@ -187,16 +186,6 @@ class PositionEngine {
         }
         move(t, arX + arOffX, arZ + arOffY, PosSource.AR)
         driftM = 0f
-    }
-
-    /** Nella finestra recente l'AR si è spostato molto più di quanto permettano i passi fatti? */
-    private fun implausibleMotion(): Boolean {
-        if (arHist.size < 2) return false
-        val a = arHist.first(); val b = arHist.last()
-        if (b.first - a.first < CHECK_WINDOW_MS / 2) return false
-        val moved = hypot(b.second - a.second, b.third - a.third)
-        val allowed = stepTimes.size * MAX_STEP_M * 2f + 1.0f
-        return moved > allowed
     }
 
     /** Toglie dal percorso quello che l'AR ha disegnato dopo [since] (era già sbagliato). */
@@ -213,7 +202,7 @@ class PositionEngine {
      * alla ripresa il suo sistema di coordinate può essere diverso, quindi si riaggancia da capo.
      */
     fun onArInterrupted() {
-        arHist.clear(); goodSince = 0; calibX = Float.NaN
+        arHist.clear(); goodSince = 0; calibX = Float.NaN; hasArRef = false   // dopo una pausa il riferimento AR è nuovo
         if (arWasTracking) { arWasTracking = false; publish(PosSource.STEPS) }
     }
 
@@ -301,8 +290,12 @@ class PositionEngine {
         /** Oltre questo spostamento tra due fotogrammi, a questa velocità, è un salto dell'AR. */
         const val MAX_JUMP_M = 0.35f
         const val MAX_SPEED_MPS = 2.5f
+        /** Velocità massima a piedi per decidere se, dopo una perdita, l'AR è ripreso in modo credibile. */
+        const val MAX_WALK_MPS = 2.0f
+        /** Sopra questa media di punti visibili uno scatto dell'AR è una sua correzione, non un errore. */
+        const val JUMP_TRUST_FEATURES = 30f
         /** Sotto questa media di punti visibili l'AR non è affidabile. */
-        const val MIN_FEATURES = 25f
+        const val MIN_FEATURES = 12f
         /** Finestra per confrontare lo spostamento AR con i passi. */
         const val CHECK_WINDOW_MS = 2_000L
         /** Per quanto l'AR deve restare buono prima di riagganciarlo. */

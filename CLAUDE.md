@@ -75,8 +75,15 @@ android/app/src/main/java/app/easysignal/
 
 Punti da conoscere prima di toccare il codice:
 - **Tempo delle misure**: ogni misura ha l'istante in cui è stata presa (per le scansioni: arrivo − età del risultato). La posizione si calcola dal percorso con `PositionEngine.positionAt(t)`, così una correzione sposta anche le misure già fatte.
-- **AR "di cui fidarsi"**: l'AR si usa solo se è in tracciamento, vede almeno 25 punti (media) e si muove in modo coerente con i passi; si riaggancia dopo 1,2 s di AR buono, senza salti (offset). Le soglie sono in `PositionEngine.companion`.
-- **Passo**: modello di Weinberg (`stepK · escursione^¼`), calibrato dall'AR quando è affidabile.
+- **AR**: finché ARCore è in tracciamento si usano le sue coordinate, anche con pochi punti visibili (scartarlo
+  per un calo momentaneo e riagganciarlo "da dove siamo" rovinava la precisione: provato sul campo il 20/12).
+  Uno scatto tra due fotogrammi (> 0,35 m a > 2,5 m/s) si assorbe solo se i punti sono < 30 (buio, muro): con
+  buona visibilità è ARCore che corregge la deriva e va accettato. Dopo una perdita si torna al riferimento AR se
+  la nuova posizione è credibile. Soglie in `PositionEngine.companion`; il registro (`EasySignal`) scrive ogni evento.
+- **Passo**: rilevato dall'accelerometro (picco e discesa, `StepTracker`): il sensore passi di HyperOS arriva in
+  ritardo e a gruppi. Lunghezza con Weinberg (`stepK · escursione^¼`), calibrata dall'AR.
+- **Torcia** (`ArTracker.updateTorch`): in automatico si accende quando ARCore segnala poca luce per 1 s, si spegne
+  quando il sensore di luce frontale supera il doppio del valore all'accensione (minimo 15 lux) per 3 s.
 - **Formato CSV**: colonne in `SurveySession.CSV_HEADER`. Se aggiungi colonne mettile in fondo: il lettore usa i nomi, quindi i file vecchi restano leggibili.
 - **Scala colori**: `HEAT_STOPS` / `HEAT_COLORS` in SurveyScreen.kt, da −90 a −30 dBm. Le altre grandezze (latenza, velocità)
   passano da `HeatScale.toPseudo` in ReportRenderer.kt e usano la stessa tavolozza.

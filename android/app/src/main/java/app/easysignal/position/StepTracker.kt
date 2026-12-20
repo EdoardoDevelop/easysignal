@@ -35,6 +35,10 @@ class StepTracker(
     private var accMin = Float.MAX_VALUE
     private var accMax = -Float.MAX_VALUE
     private var accSmooth = SensorManager.GRAVITY_EARTH
+    private var gravity = SensorManager.GRAVITY_EARTH
+    private var inPeak = false
+    private var lastStepT = 0L
+    private var count = 0
 
     /** Ultima direzione nota (radianti, in senso orario), null finché non arriva il sensore. */
     @Volatile var yaw: Float? = null
@@ -45,7 +49,7 @@ class StepTracker(
     fun start() {
         rotSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         accSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        stepSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
+        if (accSensor == null) stepSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
     }
 
     fun stop() = sm.unregisterListener(this)
@@ -63,15 +67,30 @@ class StepTracker(
                 val (ax, ay, az) = Triple(e.values[0], e.values[1], e.values[2])
                 val mag = sqrt(ax * ax + ay * ay + az * az)
                 accSmooth += (mag - accSmooth) * 0.3f   // filtro leggero contro il rumore
+                gravity += (accSmooth - gravity) * 0.02f // media lenta: la gravità
                 if (accSmooth < accMin) accMin = accSmooth
                 if (accSmooth > accMax) accMax = accSmooth
+                // Passi dall'accelerometro: un picco sopra la gravità seguito da una discesa sotto.
+                // Il sensore "passi" di sistema su molti telefoni (HyperOS compreso) li consegna in ritardo
+                // e a gruppi: per il controllo dell'AR servono subito.
+                val dyn = accSmooth - gravity
+                val now = System.currentTimeMillis()
+                if (!inPeak && dyn > PEAK_UP) inPeak = true
+                else if (inPeak && dyn < -PEAK_DOWN) {
+                    inPeak = false
+                    if (now - lastStepT >= MIN_STEP_INTERVAL_MS) { lastStepT = now; step(now) }
+                }
             }
-            Sensor.TYPE_STEP_DETECTOR -> yaw?.let {
-                val pp = if (accMax > accMin) (accMax - accMin).coerceIn(0.5f, 30f) else DEFAULT_PP
-                accMin = Float.MAX_VALUE; accMax = -Float.MAX_VALUE
-                onStep(System.currentTimeMillis(), it, pp.pow(0.25f))
-            }
+            Sensor.TYPE_STEP_DETECTOR -> if (accSensor == null) step(System.currentTimeMillis())
         }
+    }
+
+    private fun step(now: Long) {
+        val y = yaw ?: return
+        val pp = if (accMax > accMin) (accMax - accMin).coerceIn(0.5f, 30f) else DEFAULT_PP
+        accMin = Float.MAX_VALUE; accMax = -Float.MAX_VALUE
+        if (++count % 10 == 0) android.util.Log.i("EasySignal", "passi: $count")
+        onStep(now, y, pp.pow(0.25f))
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -79,5 +98,9 @@ class StepTracker(
     companion object {
         /** Escursione tipica di un passo normale (m/s²), usata se l'accelerometro non dà dati. */
         const val DEFAULT_PP = 4f
+        /** Soglie del rilevatore di passi (m/s² sopra e sotto la gravità) e passo più rapido possibile. */
+        const val PEAK_UP = 0.6f
+        const val PEAK_DOWN = 0.3f
+        const val MIN_STEP_INTERVAL_MS = 280L
     }
 }

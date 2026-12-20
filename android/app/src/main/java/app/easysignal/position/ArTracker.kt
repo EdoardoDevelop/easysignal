@@ -27,8 +27,27 @@ data class ArPose(val t: Long, val x: Float, val z: Float, val forwardYaw: Float
  * Tracciamento ARCore. Mostra l'anteprima della camera in una GLSurfaceView
  * e, a ogni fotogramma, passa la posa della camera a [onPose] (dal thread GL).
  */
+/** Torcia durante il rilievo: automatica (si accende quando è troppo buio per l'AR), sempre accesa o spenta. */
+enum class TorchMode { AUTO, ON, OFF }
+
 class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> Unit) : GLSurfaceView.Renderer {
     private var session: Session? = null
+    private var config: Config? = null
+    /** Scelta dell'utente; letta sul thread GL. */
+    @Volatile var torchMode = TorchMode.AUTO
+    /** La torcia è accesa adesso. */
+    val torchOn = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private var darkSince = 0L
+    private var brightSince = 0L
+    private var onLux = 0f                       // luce della stanza quando la torcia si è accesa
+    // sensore di luminosità ambientale (fronte del telefono)
+    private val sensors = activity.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+    private val lightSensor = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)
+    @Volatile private var lux: Float? = null
+    private val lightListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) { lux = e.values[0] }
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
+    }
     private var installRequested = false
     val view: GLSurfaceView = GLSurfaceView(activity).apply {
         preserveEGLContextOnPause = true
@@ -42,6 +61,10 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
     private var vw = 0; private var vh = 0
 
     companion object {
+        /** Luminosità media dell'immagine (0–1) sotto cui la torcia automatica si accende. */
+        const val DARK_INTENSITY = 0.12f
+        /** Luce minima (lux) perché la torcia automatica si spenga (e comunque il doppio di quella all'accensione). */
+        const val LUX_OFF = 15f
         /** true se il telefono supporta ARCore (può servire installare "Google Play Services for AR"). */
         fun isSupported(context: Context): Boolean {
             val a = ArCoreApk.getInstance().checkAvailability(context)
@@ -58,12 +81,13 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
                     ArCoreApk.InstallStatus.INSTALLED -> {}
                 }
                 session = Session(activity).also { s ->
-                    s.configure(Config(s).apply {
+                    val c = Config(s).apply {
                         focusMode = Config.FocusMode.AUTO
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                         planeFindingMode = Config.PlaneFindingMode.HORIZONTAL // aiuta l'aggancio iniziale
-                        lightEstimationMode = Config.LightEstimationMode.DISABLED
-                    })
+                        lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY  // serve per la torcia automatica
+                    }
+                    s.configure(c); config = c; torchOn.value = false
                 }
             } catch (e: Exception) {
                 Log.w("ArTracker", "ARCore non disponibile", e)
@@ -71,6 +95,7 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
             }
         }
         return try {
+            lightSensor?.let { sensors.registerListener(lightListener, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL) }
             session?.resume(); view.onResume(); null
         } catch (e: Exception) {
             Log.w("ArTracker", "resume", e)
@@ -80,6 +105,7 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
     }
 
     fun pause() {
+        sensors.unregisterListener(lightListener)
         view.onPause()
         session?.pause()
     }
@@ -112,6 +138,7 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
         bg.draw(frame)
         val cam = frame.camera
         val now = System.currentTimeMillis()
+        updateTorch(s, frame, cam.trackingFailureReason == com.google.ar.core.TrackingFailureReason.INSUFFICIENT_LIGHT, now)
         if (cam.trackingState == TrackingState.TRACKING) {
             val p = cam.pose
             val z = p.zAxis // la camera guarda verso -Z
@@ -121,6 +148,41 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
         } else {
             onPose(ArPose(now, 0f, 0f, 0f, false, cam.trackingFailureReason.name))
         }
+    }
+
+    /**
+     * Torcia automatica. Si accende quando ARCore segnala poca luce per più di un secondo (è lui a sapere se
+     * l'immagine gli basta). Si spegne quando la stanza diventa nettamente più luminosa di quando si è accesa:
+     * la luce si legge dal sensore sul fronte del telefono, che la torcia (sul retro) non influenza.
+     * Tenuto in mano il sensore guarda verso il basso e legge poco: per questo si confronta con il valore
+     * all'accensione invece di usare una soglia fissa alta.
+     */
+    private fun updateTorch(s: Session, frame: com.google.ar.core.Frame, lowLight: Boolean, now: Long) {
+        val lux = this.lux
+        val want = when (torchMode) {
+            TorchMode.ON -> true
+            TorchMode.OFF -> false
+            TorchMode.AUTO -> if (torchOn.value) {
+                val bright = lux != null && lux > maxOf(LUX_OFF, onLux * 2f)
+                if (bright) { if (brightSince == 0L) brightSince = now } else brightSince = 0
+                !(brightSince != 0L && now - brightSince > 3_000)
+            } else {
+                val le = frame.lightEstimate
+                val dark = lowLight || (lightSensor == null && le.state == com.google.ar.core.LightEstimate.State.VALID && le.pixelIntensity < DARK_INTENSITY)
+                if (!dark) darkSince = 0 else if (darkSince == 0L) darkSince = now
+                darkSince != 0L && now - darkSince > 1_000
+            }
+        }
+        if (want && !torchOn.value) onLux = lux ?: 0f
+        if (want == torchOn.value) return
+        val c = config ?: return
+        darkSince = 0; brightSince = 0
+        runCatching {
+            c.flashMode = if (want) Config.FlashMode.TORCH else Config.FlashMode.OFF
+            s.configure(c)
+            torchOn.value = want
+            Log.i("EasySignal", (if (want) "torcia accesa" else "torcia spenta") + " (luce ${lux?.let { "%.0f lux".format(it) } ?: "?"})")
+        }.onFailure { Log.w("EasySignal", "torcia non disponibile", it); torchMode = TorchMode.OFF }
     }
 }
 
