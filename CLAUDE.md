@@ -40,10 +40,16 @@ senza toccare il telefono, la versione di debug accetta comandi via intent (vedi
 
 ```bash
 adb shell am start -S -n app.easysignal/.MainActivity --es apri <id> --ei sezione 0|1|2 --es esporta csv|pdf|jpg
+adb shell am start -f 0x20000000 -n app.easysignal/.MainActivity --es rilievo avvia|ap|velocita|ferma
+adb shell am start -f 0x20000000 -n app.easysignal/.MainActivity --es rilievo riprendi --es id <id>
+adb shell am start -S -n app.easysignal/.MainActivity --es pianta_prova <id>     # pianta disegnata di prova
 adb exec-out screencap -p > schermo.png
 ```
 
-Usa sempre `-S` (riavvia l'app), altrimenti l'intent non arriva a un'app già aperta. I file esportati finiscono in `cache/export`.
+Con `-S` l'app riparte (l'intent arriva a onCreate); con `-f 0x20000000` (single top) arriva all'app già aperta senza
+interrompere un rilievo. I file esportati finiscono in `cache/export`. Dopo le prove cancella i rilievi e le piante di prova.
+
+Se Gradle resta fermo per minuti senza output: `./gradlew --stop` e ricompila.
 
 ## Architettura
 
@@ -59,7 +65,10 @@ android/app/src/main/java/app/easysignal/
   WifiAnalysis.kt      riassunti per AP, qualità, roaming, consigli sui canali
   ReportRenderer.kt    mappa e grafici canali su Bitmap (android.graphics): stessa immagine per app, JPG e PDF
   Exporter.kt          CSV / JPG / PDF (PdfDocument) + condivisione via FileProvider
-  SurveyScreen.kt      rilievo dal vivo; SavedScreen.kt archivio e dettaglio (Mappa / Reti / Canali)
+  SurveyScreen.kt      rilievo dal vivo; NewSurvey.kt flusso "Nuovo rilievo"
+  SavedScreen.kt       archivio e dettaglio (Mappa con Segna AP e allineamento pianta / Reti / Canali)
+  SpeedTester.kt       latenza (ping router e internet) e prova di download, via rete Wi-Fi
+  PlanImport.kt        pianta da immagine o PDF
   NativeCore.kt        caricamento libreria Rust
   position/            PositionEngine (AR + passi + correzione), ArTracker (ARCore), StepTracker, Barometer
 ```
@@ -69,7 +78,10 @@ Punti da conoscere prima di toccare il codice:
 - **AR "di cui fidarsi"**: l'AR si usa solo se è in tracciamento, vede almeno 25 punti (media) e si muove in modo coerente con i passi; si riaggancia dopo 1,2 s di AR buono, senza salti (offset). Le soglie sono in `PositionEngine.companion`.
 - **Passo**: modello di Weinberg (`stepK · escursione^¼`), calibrato dall'AR quando è affidabile.
 - **Formato CSV**: colonne in `SurveySession.CSV_HEADER`. Se aggiungi colonne mettile in fondo: il lettore usa i nomi, quindi i file vecchi restano leggibili.
-- **Scala colori**: `HEAT_STOPS` / `HEAT_COLORS` in SurveyScreen.kt, da −90 a −30 dBm. Usata da app, JPG e PDF.
+- **Scala colori**: `HEAT_STOPS` / `HEAT_COLORS` in SurveyScreen.kt, da −90 a −30 dBm. Le altre grandezze (latenza, velocità)
+  passano da `HeatScale.toPseudo` in ReportRenderer.kt e usano la stessa tavolozza.
+- **Riprese**: due punti del percorso a più di `SurveyStore.GAP_MS` (10 s) non vengono uniti da una linea.
+- **Release**: `./gradlew assembleRelease` firma solo se esiste `keystore.properties` (fuori da git) o `EASYSIGNAL_KEYSTORE_PROPS`.
 - Il thread principale possiede `PositionEngine`: i callback di sensori e AR passano da `viewModelScope.launch(Dispatchers.Main)`.
 
 ## Build e versioni

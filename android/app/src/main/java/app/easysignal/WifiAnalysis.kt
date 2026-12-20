@@ -94,6 +94,40 @@ object WifiAnalysis {
         aps.filter { it.centerMhz - it.widthMhz / 2 < hi && it.centerMhz + it.widthMhz / 2 > lo }
             .sumOf { 10.0.pow(it.rssiMax / 10.0) }
 
+    /**
+     * Posizione probabile di un AP: media pesata dei punti dove il segnale era più forte
+     * (i 6 migliori, peso proporzionale alla potenza in mW). È una stima: in casa muri e
+     * riflessioni spostano il massimo del segnale; vale di più se si è passati vicino all'AP.
+     */
+    fun estimate(s: SavedSurvey, bssid: String): Pair<Float, Float>? {
+        val pts = s.link.filter { it.bssid == bssid }.map { Triple(it.x, it.y, it.rssi) }
+            .ifEmpty { s.scan.filter { it.bssid == bssid }.map { Triple(it.x, it.y, it.rssi) } }
+        if (pts.size < 3) return null
+        val best = pts.sortedByDescending { it.third }.take(6)
+        val top = best.first().third
+        if (top < -70) return null   // mai passati abbastanza vicino: stima inutile
+        var sw = 0.0; var sx = 0.0; var sy = 0.0
+        for ((x, y, r) in best) { val w = 10.0.pow((r - top) / 10.0); sw += w; sx += w * x; sy += w * y }
+        return (sx / sw).toFloat() to (sy / sw).toFloat()
+    }
+
+    /**
+     * AP da disegnare: quelli segnati dall'utente, più la stima per gli AP a cui era connesso il telefono
+     * e per l'AP scelto per la mappa di calore (se non sono già stati segnati).
+     */
+    fun pins(s: SavedSurvey, src: HeatSource? = null): List<ApPin> {
+        val out = s.marks.map { ApPin(it.x, it.y, it.ssid.ifBlank { it.bssid }, estimated = false) }.toMutableList()
+        val marked = s.marks.map { it.bssid }.toSet()
+        val want = LinkedHashMap<String, String>()
+        s.link.forEach { want[it.bssid] = it.ssid }
+        if (src is HeatSource.Ap) want[src.bssid] = s.scan.firstOrNull { it.bssid == src.bssid }?.ssid ?: src.bssid
+        for ((b, ssid) in want) if (b !in marked) estimate(s, b)?.let { (x, y) -> out += ApPin(x, y, ssid, estimated = true) }
+        return out
+    }
+
+    data class Stat(val min: Float, val median: Float, val max: Float, val n: Int)
+    fun stat(v: List<Float>): Stat? = if (v.isEmpty()) null else v.sorted().let { Stat(it.first(), it[it.size / 2], it.last(), it.size) }
+
     fun advice(aps: List<ApSummary>): List<ChannelAdvice> {
         val out = ArrayList<ChannelAdvice>()
         val b24 = aps.filter { it.band == "2,4 GHz" }

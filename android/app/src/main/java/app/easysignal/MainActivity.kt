@@ -81,10 +81,35 @@ class MainActivity : ComponentActivity() {
     /**
      * Solo nella versione di debug: comandi da adb per provare l'archivio senza toccare lo schermo.
      *   adb shell am start -n app.easysignal/.MainActivity --es apri <id> --ei sezione 0|1|2 --es esporta csv|pdf|jpg
+     *   … --es rilievo avvia|ap|velocita|ferma   oppure   --es rilievo riprendi --es id <id>
+     *   … --es pianta_prova <id>                 (pianta disegnata, per provare allineamento ed esportazione)
      * I file esportati restano in cache/export (nessuna condivisione).
      */
     private fun debugIntent(i: android.content.Intent?) {
         if (i == null || applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        // rilievo: avvia / AP qui / velocità / ferma / riprendi
+        when (i.getStringExtra("rilievo")) {
+            "avvia" -> vm.startSurvey(i.getStringExtra("nome") ?: "Prova debug", latency = true)
+            "ap" -> vm.monitor.state.value.link?.let { vm.markApHere(it.bssid, it.ssid) }
+            "velocita" -> vm.speedTester.download()
+            "ferma" -> if (vm.survey.active) vm.toggleSurvey()
+            "riprendi" -> i.getStringExtra("id")?.let { vm.resumeSurvey(it) }
+        }
+        // pianta di prova (stanze disegnate) sul rilievo indicato
+        i.getStringExtra("pianta_prova")?.let { id ->
+            Thread {
+                runCatching {
+                    val s = vm.store.load(id) ?: error("rilievo $id non trovato")
+                    val b = android.graphics.Bitmap.createBitmap(1000, 1400, android.graphics.Bitmap.Config.ARGB_8888)
+                    val c = android.graphics.Canvas(b); c.drawColor(android.graphics.Color.WHITE)
+                    val pen = android.graphics.Paint().apply { color = android.graphics.Color.DKGRAY; strokeWidth = 14f; style = android.graphics.Paint.Style.STROKE }
+                    c.drawRect(20f, 20f, 980f, 1380f, pen); c.drawLine(20f, 600f, 600f, 600f, pen); c.drawLine(600f, 20f, 600f, 1000f, pen)
+                    c.drawLine(20f, 1000f, 980f, 1000f, pen)
+                    vm.setPlan(id, b, PlanImport.initialPlacement(s, b).copy(file = "${id}_pianta.png"))
+                    android.util.Log.i("EasySignal", "pianta di prova impostata su $id")
+                }.onFailure { android.util.Log.e("EasySignal", "pianta di prova non riuscita", it) }
+            }.start()
+        }
         i.getStringExtra("apri")?.let { id ->
             vm.openSaved.value = id
             if (i.hasExtra("sezione")) vm.openSection.value = i.getIntExtra("sezione", 0)
@@ -92,7 +117,8 @@ class MainActivity : ComponentActivity() {
                 Thread {
                     runCatching {
                         val s = vm.store.load(id) ?: error("rilievo $id non trovato")
-                        val f = when (kind) { "csv" -> vm.exporter.csv(s); "pdf" -> vm.exporter.pdf(s); else -> vm.exporter.jpg(s, HeatSource.Connected) }
+                        val plan = s.meta.plan?.let { p -> vm.store.loadPlanBitmap(id)?.let { it to p } }
+                        val f = when (kind) { "csv" -> vm.exporter.csv(s); "pdf" -> vm.exporter.pdf(s, plan); else -> vm.exporter.jpg(s, HeatSource.Connected, plan) }
                         android.util.Log.i("EasySignal", "esportato ${f.absolutePath} (${f.length()} byte)")
                     }.onFailure { android.util.Log.e("EasySignal", "esportazione $kind non riuscita", it) }
                 }.start()
@@ -144,6 +170,8 @@ fun AppRoot(vm: MeasureViewModel) {
         }
         val openSaved by vm.openSaved.collectAsStateWithLifecycle()
         LaunchedEffect(openSaved) { if (openSaved != null) tab = 2 }
+        val resumeTick by vm.resumeTick.collectAsStateWithLifecycle()
+        LaunchedEffect(resumeTick) { if (resumeTick > 0) tab = 1 }
         Spacer(Modifier.height(8.dp))
         if (tab == 2) SavedScreen(vm)
         else if (!hasPermission) {

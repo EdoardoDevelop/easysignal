@@ -2,6 +2,17 @@ package app.easysignal
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -124,13 +135,19 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val list by vm.saved.collectAsStateWithLifecycle()
+    val tick by vm.storeTick.collectAsStateWithLifecycle()
+    val info by vm.surveyInfo.collectAsStateWithLifecycle()
     val meta = list.firstOrNull { it.id == id }
-    val survey by produceState<SavedSurvey?>(null, id) { value = withContext(Dispatchers.IO) { vm.store.load(id) } }
+    val survey by produceState<SavedSurvey?>(null, id, tick) { value = withContext(Dispatchers.IO) { vm.store.load(id) } }
+    val plan by produceState<Pair<Bitmap, PlanInfo>?>(null, id, tick) {
+        value = withContext(Dispatchers.IO) { vm.store.load(id)?.meta?.plan?.let { p -> vm.store.loadPlanBitmap(id)?.let { it to p } } }
+    }
     var section by rememberSaveable(id) { mutableIntStateOf(0) }
     val wanted by vm.openSection.collectAsStateWithLifecycle()
     LaunchedEffect(wanted) { wanted?.let { section = it; vm.openSection.value = null } }
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     var source by remember(id) { mutableStateOf<HeatSource>(HeatSource.Connected) }
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -140,12 +157,18 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
             TextButton(onClick = onBack) { Text("←", color = VInk, fontSize = 20.sp) }
             Text(meta?.name ?: "…", color = VInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            TextButton(onClick = { rename = true }) { Text("Rinomina") }
-            TextButton(onClick = { delete = true }) { Text("Elimina", color = VRed) }
+            TextButton(onClick = { vm.resumeSurvey(id) }, enabled = !info.active) { Text("Riprendi") }
+            Box {
+                TextButton(onClick = { menu = true }) { Text("⋮", color = VMuted, fontSize = 20.sp) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Rinomina") }, onClick = { menu = false; rename = true })
+                    DropdownMenuItem(text = { Text("Elimina", color = VRed) }, onClick = { menu = false; delete = true })
+                }
+            }
         }
         val s = survey
         if (s == null) { Text("Caricamento…", color = VMuted); return@Column }
-        val shown = meta?.let { s.copy(meta = it) } ?: s
+        val shown = meta?.let { s.copy(meta = it.copy(plan = s.meta.plan)) } ?: s
         Text(Exporter.subtitle(shown), color = VMuted, fontSize = 12.5.sp, modifier = Modifier.padding(horizontal = 8.dp))
 
         // esportazione
@@ -156,7 +179,7 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
                 scope.launch {
                     val f: File? = withContext(Dispatchers.Default) {
                         runCatching {
-                            when (kind) { "CSV" -> vm.exporter.csv(shown); "PDF" -> vm.exporter.pdf(shown); else -> vm.exporter.jpg(shown, source) }
+                            when (kind) { "CSV" -> vm.exporter.csv(shown); "PDF" -> vm.exporter.pdf(shown, plan); else -> vm.exporter.jpg(shown, source, plan) }
                         }.onFailure { error = "Esportazione non riuscita: ${it.message}" }.getOrNull()
                     }
                     busy = null
@@ -172,7 +195,7 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
             Tab(selected = section == 2, onClick = { section = 2 }, text = { Text("Canali") })
         }
         when (section) {
-            0 -> MapSection(shown, source, onSource = { source = it })
+            0 -> MapSection(vm, shown, plan, source, onSource = { source = it })
             1 -> NetworksSection(shown)
             else -> ChannelsSection(shown)
         }
@@ -183,64 +206,212 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
 
 // ---------------------------------------------------------------- Mappa
 
+private enum class MapMode { VIEW, MARK, PLAN }
+
 @Composable
-private fun ColumnScope.MapSection(s: SavedSurvey, source: HeatSource, onSource: (HeatSource) -> Unit) {
+private fun ColumnScope.MapSection(vm: MeasureViewModel, s: SavedSurvey, savedPlan: Pair<Bitmap, PlanInfo>?, source: HeatSource, onSource: (HeatSource) -> Unit) {
+    val ctx = LocalContext.current
     val aps = remember(s) { WifiAnalysis.aps(s) }
     var showHeat by rememberSaveable { mutableStateOf(true) }
+    var showAps by rememberSaveable { mutableStateOf(true) }
     var pick by remember { mutableStateOf(false) }
-    val image by produceState<Pair<Bitmap, Float>?>(null, s, source, showHeat) {
+    var mode by remember(s.meta.id) { mutableStateOf(MapMode.VIEW) }
+    // pianta in allineamento: immagine e posizione modificate dal vivo, salvate con "Fine"
+    var editPlan by remember(s.meta.id) { mutableStateOf<Pair<Bitmap, PlanInfo>?>(null) }
+    var pendingMark by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var planError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val bmp = withContext(Dispatchers.IO) { runCatching { PlanImport.load(ctx, uri) }.getOrNull() }
+            if (bmp == null) { planError = "Non riesco ad aprire il file: usa un'immagine (JPG, PNG) o un PDF."; return@launch }
+            planError = null
+            editPlan = bmp to PlanImport.initialPlacement(s, bmp)
+            mode = MapMode.PLAN
+        }
+    }
+
+    val plan = if (mode == MapMode.PLAN) null else savedPlan     // in allineamento la pianta si disegna sopra, a parte
+    val pins = if (showAps) WifiAnalysis.pins(s, source) else emptyList()
+    val image by produceState<MapRender?>(null, s, source, showHeat, plan, showAps, mode) {
         value = withContext(Dispatchers.Default) {
-            val pts = heatPoints(s, source)
-            val heat = if (showHeat) NativeCore.heatmap(pts) else null
-            val cov = heat?.let { g -> g.values.count { !it.isNaN() }.toFloat() / g.values.size.coerceAtLeast(1) } ?: 0f
-            ReportRenderer.map(s, heat, 1440, legend = false) to cov
+            val heat = if (showHeat) NativeCore.heatmap(heatPoints(s, source)) else null
+            val dots = sourceValues(s, source).map { (x, y, v) -> Triple(x, y, source.scale.toPseudo(v)) }
+            ReportRenderer.map(s, heat, 1440, legend = false, scale = source.scale, plan = plan, pins = pins, dots = dots)
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(selected = !showHeat, onClick = { showHeat = false }, label = { Text("Percorso") })
-        FilterChip(selected = showHeat, onClick = { showHeat = true }, label = { Text("Calore") })
-        Box(Modifier.weight(1f)) {
-            OutlinedButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth()) {
-                Text(Exporter.sourceLabel(s, source), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
-            }
-            DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
-                DropdownMenuItem(text = { Text("Rete connessa (misura continua)") }, onClick = { onSource(HeatSource.Connected); pick = false })
-                for (a in aps) DropdownMenuItem(
-                    text = { Text("${a.ssid} · ${a.band} ch ${a.channel} · max ${a.rssiMax}", fontSize = 13.sp) },
-                    onClick = { onSource(HeatSource.Ap(a.bssid, "${a.ssid} (${a.bssid.takeLast(5)}, ch ${a.channel})")); pick = false },
-                )
-            }
+    val sources = remember(s) {
+        buildList {
+            add(HeatSource.Connected to "Rete connessa: segnale")
+            if (s.link.any { it.speedMbps > 0 }) add(HeatSource.LinkRate to "Rete connessa: velocità di collegamento")
+            if (s.latency.any { it.gatewayMs != null }) add(HeatSource.LatencyGateway to "Latenza verso il router")
+            if (s.latency.any { it.internetMs != null }) add(HeatSource.LatencyInternet to "Latenza verso internet")
+            if (s.speed.isNotEmpty()) add(HeatSource.Download to "Velocità di download (${s.speed.size} prove)")
         }
     }
-    // mappa zoomabile
-    var zoom by remember(s) { mutableFloatStateOf(1f) }
-    var pan by remember(s) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+
+    if (mode == MapMode.VIEW) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = showHeat, onClick = { showHeat = !showHeat }, label = { Text("Calore") })
+            FilterChip(selected = showAps, onClick = { showAps = !showAps }, label = { Text("AP") })
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(Exporter.sourceLabel(s, source), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                }
+                DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
+                    for ((src, label) in sources) DropdownMenuItem(text = { Text(label) }, onClick = { onSource(src); pick = false })
+                    HorizontalDivider()
+                    for (a in aps) DropdownMenuItem(
+                        text = { Text("${a.ssid} · ${a.band} ch ${a.channel} · max ${a.rssiMax}", fontSize = 13.sp) },
+                        onClick = { onSource(HeatSource.Ap(a.bssid, "${a.ssid} (${a.bssid.takeLast(5)}, ch ${a.channel})")); pick = false },
+                    )
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { mode = MapMode.MARK }) { Text("📍 Segna AP", fontSize = 13.sp) }
+            OutlinedButton(onClick = {
+                if (savedPlan != null) { editPlan = savedPlan; mode = MapMode.PLAN }
+                else picker.launch(arrayOf("image/*", "application/pdf"))
+            }) { Text(if (savedPlan != null) "Pianta: allinea" else "Aggiungi pianta", fontSize = 13.sp) }
+        }
+    } else if (mode == MapMode.MARK) {
+        Note("Tocca sulla mappa il punto dove si trova l'AP, poi scegli quale. Gli AP segnati restano nel rilievo e finiscono in PDF e JPG.")
+    } else {
+        Note("Sposta la pianta con un dito, ingrandisci e ruota con due dita finché muri e percorso coincidono.")
+    }
+    planError?.let { Text(it, color = VRed, fontSize = 12.sp) }
+
+    // ---- mappa
+    var zoom by remember(s.meta.id) { mutableFloatStateOf(1f) }
+    var pan by remember(s.meta.id) { mutableStateOf(Offset.Zero) }
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    val r = image
+    // trasformazioni: schermo ↔ contenuto (zoom/spostamento) ↔ pixel della mappa ↔ metri
+    fun fit(): Pair<Float, Offset>? {
+        val b = r?.bitmap ?: return null
+        if (box.width == 0) return null
+        val f = minOf(box.width.toFloat() / b.width, box.height.toFloat() / b.height)
+        return f to Offset((box.width - b.width * f) / 2, (box.height - b.height * f) / 2)
+    }
+    fun screenToMeters(sp: Offset): Offset? {
+        val (f, d) = fit() ?: return null
+        val c = Offset(box.width / 2f, box.height / 2f)
+        val q = c + (sp - c - pan) / zoom
+        val m = r!!.toMeters((q.x - d.x) / f, (q.y - d.y) / f)
+        return Offset(m.x, m.y)
+    }
     Box(
         Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(VNavy).clipToBounds()
-            .pointerInput(s) {
-                detectTransformGestures { _, p, z, _ -> zoom = (zoom * z).coerceIn(1f, 6f); pan = if (zoom == 1f) androidx.compose.ui.geometry.Offset.Zero else pan + p }
+            .onSizeChanged { box = it }
+            .pointerInput(s, mode) {
+                when (mode) {
+                    MapMode.VIEW -> detectTransformGestures { _, p, z, _ ->
+                        zoom = (zoom * z).coerceIn(1f, 6f); pan = if (zoom == 1f) Offset.Zero else pan + p
+                    }
+                    MapMode.MARK -> detectTapGestures { o -> screenToMeters(o)?.let { pendingMark = it.x to it.y } }
+                    MapMode.PLAN -> detectTransformGestures { centroid, p, z, rotDeg ->
+                        val ep = editPlan ?: return@detectTransformGestures
+                        val (f, _) = fit() ?: return@detectTransformGestures
+                        val cm = screenToMeters(centroid) ?: return@detectTransformGestures
+                        val pm = p / (zoom * f * r!!.k)
+                        val dr = Math.toRadians(rotDeg.toDouble()).toFloat()
+                        val cs = kotlin.math.cos(dr); val sn = kotlin.math.sin(dr)
+                        val dx = (ep.second.x - cm.x) * z; val dy = (ep.second.y - cm.y) * z
+                        editPlan = ep.first to ep.second.copy(
+                            x = cm.x + dx * cs - dy * sn + pm.x, y = cm.y + dx * sn + dy * cs + pm.y,
+                            s = ep.second.s * z, r = ep.second.r + dr,
+                        )
+                    }
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
-        val img = image
-        if (img == null) Text("Disegno la mappa…", color = VMuted)
-        else Image(
-            img.first.asImageBitmap(), contentDescription = "Mappa del rilievo", contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
-        )
-    }
-    if (showHeat) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("−90", color = VMuted, fontSize = 11.sp)
-            Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(
-                androidx.compose.ui.graphics.Brush.horizontalGradient(HEAT_COLORS.map { Color(it) })))
-            Text("−30 dBm", color = VMuted, fontSize = 11.sp)
-            image?.let { Text("misurato ${(it.second * 100).toInt()}%", color = VMuted, fontSize = 11.sp) }
+        if (r == null) Text("Disegno la mappa…", color = VMuted)
+        else Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }) {
+            Image(r.bitmap.asImageBitmap(), contentDescription = "Mappa del rilievo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            val ep = editPlan
+            if (mode == MapMode.PLAN && ep != null) {
+                val img = remember(ep.first) { ep.first.asImageBitmap() }
+                Canvas(Modifier.fillMaxSize()) {
+                    val (f, d) = fit() ?: return@Canvas
+                    val o = r.toPx(ep.second.x, ep.second.y)
+                    withTransform({
+                        translate(d.x + o.x * f, d.y + o.y * f)
+                        rotate(Math.toDegrees(ep.second.r.toDouble()).toFloat(), pivot = Offset.Zero)
+                        scale(ep.second.s * r.k * f, ep.second.s * r.k * f, pivot = Offset.Zero)
+                    }) { drawImage(img, alpha = ep.second.alpha) }
+                }
+            }
         }
     }
-    val values = heatPoints(s, source).map { it.third.toInt() }
-    QualityBar(WifiAnalysis.quality(values))
+
+    // ---- comandi delle modalità
+    when (mode) {
+        MapMode.MARK -> {
+            if (s.marks.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (mk in s.marks) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("📍 ${mk.ssid.ifBlank { mk.bssid }}", color = VCyan, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { vm.setMarks(s.meta.id, s.marks - mk) }) { Text("Rimuovi", color = VRed, fontSize = 12.sp) }
+                }
+            }
+            Button(onClick = { mode = MapMode.VIEW }, modifier = Modifier.fillMaxWidth()) { Text("Fine") }
+        }
+        MapMode.PLAN -> {
+            val ep = editPlan
+            if (ep != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Trasparenza", color = VMuted, fontSize = 12.sp)
+                Slider(ep.second.alpha, { editPlan = ep.first to ep.second.copy(alpha = it) }, valueRange = 0.15f..1f, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { editPlan = null; mode = MapMode.VIEW }) { Text("Annulla") }
+                if (savedPlan != null) OutlinedButton(onClick = { vm.setPlan(s.meta.id, null, null); editPlan = null; mode = MapMode.VIEW }) {
+                    Text("Rimuovi", color = VRed)
+                }
+                Button(onClick = {
+                    editPlan?.let { (b, p) -> vm.setPlan(s.meta.id, if (b === savedPlan?.first) null else b, p.copy(file = "${s.meta.id}_pianta.png")) }
+                    editPlan = null; mode = MapMode.VIEW
+                }, modifier = Modifier.weight(1f)) { Text("Fine") }
+            }
+        }
+        MapMode.VIEW -> {
+            if (showHeat) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val labels = source.scale.labels()
+                    Text(labels.first(), color = VMuted, fontSize = 11.sp)
+                    Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(HEAT_COLORS.map { Color(it) })))
+                    Text("${labels.last()} ${source.scale.unit}", color = VMuted, fontSize = 11.sp)
+                }
+            }
+            val values = sourceValues(s, source).map { it.third }
+            if (source.scale == HeatScale.SIGNAL) QualityBar(WifiAnalysis.quality(values.map { it.toInt() }))
+            else WifiAnalysis.stat(values)?.let {
+                Text("min %.0f · mediana %.0f · max %.0f %s · %d misure".format(it.min, it.median, it.max, source.scale.unit, it.n), color = VMuted, fontSize = 12.sp)
+            } ?: Text("Nessuna misura per questa sorgente.", color = VMuted, fontSize = 12.sp)
+        }
+    }
     Spacer(Modifier.height(4.dp))
+
+    pendingMark?.let { (x, y) ->
+        AlertDialog(
+            onDismissRequest = { pendingMark = null },
+            title = { Text("Quale AP è qui?") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(aps, key = { it.bssid }) { a ->
+                        Text("${if (a.connected) "● " else ""}${a.ssid} · ${a.band} ch ${a.channel} · max ${a.rssiMax}",
+                            color = VInk, fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                vm.setMarks(s.meta.id, s.marks + PosMark(System.currentTimeMillis(), x, y, a.bssid, a.ssid)); pendingMark = null
+                            }.padding(vertical = 10.dp))
+                    }
+                }
+            },
+            confirmButton = {}, dismissButton = { TextButton(onClick = { pendingMark = null }) { Text("Annulla") } },
+        )
+    }
 }
 
 @Composable

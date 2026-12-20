@@ -71,6 +71,63 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
         if (openSaved.value == id) openSaved.value = null
     }
     fun dismissJustSaved() { _justSaved.value = null }
+
+    // ---- latenza e velocità
+    val speedTester = SpeedTester(app, viewModelScope,
+        onLatency = { s -> viewModelScope.launch(Dispatchers.Main) { survey.onLatency(s); publishSurvey() } },
+        onSpeed = { s -> viewModelScope.launch(Dispatchers.Main) { survey.onSpeed(s); publishSurvey() } },
+    )
+
+    /** Pianta mostrata sulla mappa dal vivo (quando si riprende un rilievo che ne ha una). */
+    private val _livePlan = MutableStateFlow<Pair<android.graphics.Bitmap, PlanInfo>?>(null)
+    val livePlan: StateFlow<Pair<android.graphics.Bitmap, PlanInfo>?> = _livePlan
+
+    /** Avvia un rilievo nuovo dal flusso "Nuovo rilievo". */
+    fun startSurvey(name: String, latency: Boolean) {
+        if (survey.active) return
+        barometer.resetBaseline()
+        _livePlan.value = null
+        survey.start(System.currentTimeMillis(), name.trim().ifEmpty { null })
+        if (latency) speedTester.startLatency()
+        publishSurvey()
+    }
+
+    /** Riprende un rilievo salvato: le misure vecchie restano, si continua dal suo ultimo punto. */
+    fun resumeSurvey(id: String, latency: Boolean = true) {
+        if (survey.active) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val s = store.load(id) ?: return@launch
+            val plan = s.meta.plan?.let { p -> store.loadPlanBitmap(id)?.let { it to p } }
+            launch(Dispatchers.Main) {
+                barometer.resetBaseline()
+                _livePlan.value = plan
+                survey.resume(s, System.currentTimeMillis())
+                if (latency) speedTester.startLatency()
+                openSaved.value = null
+                _resumeTick.value++
+                publishSurvey()
+            }
+        }
+    }
+    /** Cambia a ogni ripresa: la schermata del rilievo la usa per aprirsi e chiedere dove sei. */
+    private val _resumeTick = MutableStateFlow(0)
+    val resumeTick: StateFlow<Int> = _resumeTick
+
+    fun markApHere(bssid: String, ssid: String) {
+        survey.markAp(System.currentTimeMillis(), bssid, ssid)
+        publishSurvey()
+    }
+
+    fun setMarks(id: String, marks: List<PosMark>) {
+        viewModelScope.launch(Dispatchers.IO) { store.setMarks(id, marks); _storeTick.value++ }
+    }
+
+    fun setPlan(id: String, bitmap: android.graphics.Bitmap?, info: PlanInfo?) {
+        viewModelScope.launch(Dispatchers.IO) { store.setPlan(id, bitmap, info); _saved.value = store.list(); _storeTick.value++ }
+    }
+    /** Cambia quando i dati di un rilievo salvato cambiano (AP segnati, pianta): il dettaglio si ricarica. */
+    private val _storeTick = MutableStateFlow(0)
+    val storeTick: StateFlow<Int> = _storeTick
     init { refreshSaved() }
 
     val monitor = WifiMonitor(
@@ -102,6 +159,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSurvey() {
         if (survey.active) {
             survey.stop()
+            speedTester.stopLatency()
             // salvataggio subito, con un nome automatico: poi si può rinominare
             runCatching { store.save(survey) }.onSuccess { id ->
                 _saved.value = store.list()
@@ -177,6 +235,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        speedTester.stopLatency()
         monitor.stop()
         recorder.stop()
         stopSensors()

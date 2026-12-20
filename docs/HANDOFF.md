@@ -39,6 +39,19 @@ Su `main` (PR #1 unita): prototipo di misura, posizione AR + passi, mappa di cal
 6. **Esportazioni**: CSV, JPG (mappa 2160 px), PDF di 3 pagine (riassunto + mappa, canali, tabella AP).
 7. **Comandi di debug** via intent per provare l'archivio senza toccare lo schermo (HyperOS blocca `input tap`).
 
+### Aggiunto il 20/12/2026 sera (branch `feat/archivio-rilievo-completo`)
+- **Nuovo rilievo**: nome, rete misurata, controlli prima di partire, consiglio sul punto di partenza, latenza on/off,
+  impostazioni della prova di download (URL, host del ping). Da lì si può anche riprendere un rilievo.
+- **Riprendere un rilievo**: dal dettaglio ("Riprendi") o dal Nuovo rilievo. Misure vecchie conservate, stesso file;
+  si chiede di tornare al punto finale o di toccare dove si è. Nessuna linea tra le sessioni (pausa > 10 s).
+- **AP sulla mappa**: "📍 AP qui" durante il rilievo, "Segna AP" toccando la mappa dopo; stima automatica
+  (media pesata dei 6 punti più forti) per gli AP connessi e per l'AP scelto. In mappa, PDF e JPG.
+- **Latenza e velocità**: ping a router e internet ogni 2 s; "⚡ Velocità qui" (download ≤ 5 s, default Cloudflare).
+  Mappe di calore con scale proprie (latenza, download, velocità di collegamento) e riepilogo nel PDF.
+- **Pianta opzionale**: immagine o PDF, allineata con le dita (sposta, ingrandisci, ruota) e trasparenza;
+  salvata come `<id>_pianta.png` + posizione nel `.json`; sotto la mappa in app, PDF e JPG e sulla mappa dal vivo se si riprende.
+- **Release**: firma letta da `keystore.properties` fuori dal repository (vedi `android/app/build.gradle.kts`).
+
 ## Cosa è verificato e cosa no
 
 Verificato sul telefono (20/12/2026):
@@ -47,11 +60,16 @@ Verificato sul telefono (20/12/2026):
 - CSV, JPG e PDF vengono creati e sono corretti (controllati a vista);
 - `cargo test -p easysignal-core`: 6 test superati.
 
+Verificato con i comandi di debug (20/12 sera): rilievo con latenza (router 8–26 ms, internet 37–40 ms),
+download 39,7 Mbit/s, AP segnato, salvataggio con il nome scelto, ripresa sullo stesso file, pianta di prova
+e AP stimato in app e nel PDF.
+
 **Da provare sul campo, serve l'utente:**
 - anti-salto al buio e davanti a un muro: la soglia di 25 punti va tarata guardando la pillola "punti";
 - calibrazione del passo (pillola "passo … ✓");
 - ⌖ Correggi, modalità solo passi;
-- finestra del nome dopo "Ferma", rinomina, eliminazione, menu di condivisione.
+- finestra del nome dopo "Ferma", rinomina, eliminazione, menu di condivisione;
+- gesti di allineamento della pianta con una pianta vera, "Segna AP" toccando la mappa, scelta del file pianta.
 
 ## Misure reali utili (POCO F8 Pro)
 
@@ -65,12 +83,9 @@ Verificato sul telefono (20/12/2026):
 
 1. **Commit** del lavoro sopra su un branch + PR.
 2. **Prova sul campo** delle funzioni non verificate; tarare `MIN_FEATURES` e le altre soglie in `PositionEngine`.
-3. **Pianta opzionale**: importare foto o PDF, allinearla al percorso (trascina, ingrandisci, ruota), calore sopra la pianta.
-   Schermata già disegnata in `docs/design/schermate.html` ("Allinea la pianta").
-4. **Flusso "Nuovo rilievo"**: nome, rete da misurare, consiglio sul punto di partenza.
-5. **Più piani** (pulsante manuale: il POCO non ha il barometro), **confronto prima/dopo** tra due rilievi,
-   **posizione degli AP** sulla mappa, **riprendere un rilievo**.
-6. **Test di velocità e latenza** punto per punto.
+3. **Più piani** (pulsante manuale: il POCO non ha il barometro) e **confronto prima/dopo** tra due rilievi.
+4. Pianta "prima" del rilievo (oggi si aggiunge dopo, o la si ritrova riprendendo un rilievo).
+5. Prova di upload e prova verso un server locale (iperf) per misurare solo il Wi-Fi.
 7. Rifiniture: impostazioni (soglie, passo manuale), bordi della mappa più morbidi (oggi a scalini di 25 cm),
    grafica come nei mockup, messaggi d'errore, test automatici per `PositionEngine` e `SurveyStore`.
 8. Pubblicazione: build release firmata (chiave da conservare), informativa privacy (posizione e fotocamera),

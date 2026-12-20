@@ -92,6 +92,23 @@ class PositionEngine {
 
     fun pathSnapshot(): List<PathPoint> = ArrayList(path)
 
+    /**
+     * Riprende un rilievo salvato: il percorso vecchio torna com'era e la posizione riparte
+     * dal suo ultimo punto. L'AR si riaggancia da lì (il suo riferimento è nuovo); se l'utente
+     * non è esattamente lì, una correzione sposta solo il tratto nuovo.
+     */
+    fun restore(old: List<PathPoint>, nowMs: Long) {
+        path.clear(); path.addAll(old.sortedBy { it.t })
+        val last = path.lastOrNull() ?: PathPoint(nowMs, 0f, 0f, PosSource.MANUAL)
+        x = last.x; y = last.y; floor = last.floor
+        arOffX = 0f; arOffY = 0f; arWasTracking = false; headingOffset = null; driftM = 0f
+        arJumps.clear(); arEvents.clear(); arHist.clear(); stepTimes.clear(); goodSince = 0; calibX = Float.NaN
+        path += PathPoint(nowMs, x, y, PosSource.MANUAL, floor)   // inizio del tratto nuovo
+        anchorIndex = path.lastIndex
+        version++
+        publish(PosSource.MANUAL, steps = 0)
+    }
+
     /** Posizione in un istante passato, interpolata sul percorso. */
     fun positionAt(t: Long): PathPoint? {
         if (path.isEmpty()) return null

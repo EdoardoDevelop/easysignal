@@ -14,16 +14,64 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-/** Da quali misure fare la mappa di calore. */
-sealed class HeatSource {
-    data object Connected : HeatSource()
-    data class Ap(val bssid: String, val label: String) : HeatSource()
+/**
+ * Scala di colori di una grandezza: il valore viene portato su −90…−30 ("pseudo-dBm") così
+ * la stessa tavolozza e lo stesso calcolo della mappa di calore valgono per tutto.
+ */
+data class HeatScale(val unit: String, val lo: Float, val hi: Float, val log: Boolean, val higherBetter: Boolean) {
+    fun toPseudo(v: Float): Float {
+        val a = if (log) kotlin.math.ln(lo) else lo; val b = if (log) kotlin.math.ln(hi) else hi
+        val x = if (log) kotlin.math.ln(v.coerceAtLeast(0.01f)) else v
+        val q = ((x - a) / (b - a)).coerceIn(0f, 1f)
+        return -90f + 60f * (if (higherBetter) q else 1f - q)
+    }
+    fun fromPseudo(p: Float): Float {
+        val q0 = (p + 90f) / 60f; val q = if (higherBetter) q0 else 1f - q0
+        return if (log) kotlin.math.exp(kotlin.math.ln(lo) + q * (kotlin.math.ln(hi) - kotlin.math.ln(lo))) else lo + q * (hi - lo)
+    }
+    /** Etichette in corrispondenza dei colori della scala. */
+    fun labels(): List<String> = HEAT_STOPS.map { p -> val v = fromPseudo(p); if (unit == "dBm") "${p.toInt()}" else if (v >= 10) "%.0f".format(v) else "%.1f".format(v) }
+
+    companion object {
+        val SIGNAL = HeatScale("dBm", -90f, -30f, false, true)
+        val LINK_RATE = HeatScale("Mbit/s", 6f, 1200f, true, true)
+        val LATENCY = HeatScale("ms", 2f, 200f, true, false)
+        val DOWNLOAD = HeatScale("Mbit/s", 2f, 500f, true, true)
+    }
 }
 
-fun heatPoints(s: SavedSurvey, src: HeatSource): List<Triple<Float, Float, Float>> = when (src) {
+/** Da quali misure fare la mappa di calore. */
+sealed class HeatSource(val scale: HeatScale) {
+    data object Connected : HeatSource(HeatScale.SIGNAL)
+    data object LinkRate : HeatSource(HeatScale.LINK_RATE)
+    data object LatencyGateway : HeatSource(HeatScale.LATENCY)
+    data object LatencyInternet : HeatSource(HeatScale.LATENCY)
+    data object Download : HeatSource(HeatScale.DOWNLOAD)
+    data class Ap(val bssid: String, val label: String) : HeatSource(HeatScale.SIGNAL)
+}
+
+/** Misure della sorgente come (x, y, valore reale). */
+fun sourceValues(s: SavedSurvey, src: HeatSource): List<Triple<Float, Float, Float>> = when (src) {
     HeatSource.Connected -> s.link.map { Triple(it.x, it.y, it.rssi.toFloat()) }
+    HeatSource.LinkRate -> s.link.filter { it.speedMbps > 0 }.map { Triple(it.x, it.y, it.speedMbps.toFloat()) }
+    HeatSource.LatencyGateway -> s.latency.mapNotNull { l -> l.gatewayMs?.let { Triple(l.x, l.y, it) } }
+    HeatSource.LatencyInternet -> s.latency.mapNotNull { l -> l.internetMs?.let { Triple(l.x, l.y, it) } }
+    HeatSource.Download -> s.speed.map { Triple(it.x, it.y, it.mbps) }
     is HeatSource.Ap -> s.scan.filter { it.bssid == src.bssid }.map { Triple(it.x, it.y, it.rssi.toFloat()) }
 }
+
+/** Punti per la mappa di calore, già portati sulla scala comune. */
+fun heatPoints(s: SavedSurvey, src: HeatSource): List<Triple<Float, Float, Float>> =
+    sourceValues(s, src).map { (x, y, v) -> Triple(x, y, src.scale.toPseudo(v)) }
+
+/** Trasformazione metri → pixel di una mappa disegnata. */
+data class MapRender(val bitmap: Bitmap, val minX: Float, val minY: Float, val k: Float, val ox: Float, val top: Float) {
+    fun toPx(x: Float, y: Float) = android.graphics.PointF(ox + (x - minX) * k, top + (y - minY) * k)
+    fun toMeters(px: Float, py: Float) = android.graphics.PointF((px - ox) / k + minX, (py - top) / k + minY)
+}
+
+/** Un AP sulla mappa: segnato dall'utente o stimato dalle misure. */
+data class ApPin(val x: Float, val y: Float, val label: String, val estimated: Boolean)
 
 /**
  * Disegna mappa e grafici dei canali su Bitmap con android.graphics:
@@ -35,6 +83,7 @@ object ReportRenderer {
     private const val INK = 0xFFE8EEF5.toInt()
     private const val MUTED = 0xFF8FA3B8.toInt()
     private const val YELLOW = 0xFFFACC15.toInt()
+    private const val CYAN = 0xFF22D3EE.toInt()
 
     private fun paint(color: Int, size: Float = 0f, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color; textSize = size
@@ -42,12 +91,18 @@ object ReportRenderer {
     }
 
     /**
-     * Mappa del rilievo: griglia di 1 m, mappa di calore (se [heat] non è null), percorso, punti di misura.
-     * [title] in alto e legenda in basso se richiesti (per JPG/PDF).
+     * Mappa del rilievo: griglia di 1 m, pianta (se c'è), mappa di calore (se [heat] non è null),
+     * percorso, punti di misura, AP. [title] in alto e legenda in basso se richiesti (per JPG/PDF).
      */
-    fun map(s: SavedSurvey, heat: HeatGrid?, widthPx: Int, title: String? = null, subtitle: String? = null, legend: Boolean = heat != null): Bitmap {
-        val xs = s.path.map { it.x } + s.link.map { it.x } + s.scan.map { it.x }
-        val ys = s.path.map { it.y } + s.link.map { it.y } + s.scan.map { it.y }
+    fun map(
+        s: SavedSurvey, heat: HeatGrid?, widthPx: Int, title: String? = null, subtitle: String? = null,
+        legend: Boolean = heat != null, scale: HeatScale = HeatScale.SIGNAL,
+        plan: Pair<Bitmap, PlanInfo>? = null, pins: List<ApPin> = emptyList(), dots: List<Triple<Float, Float, Float>>? = null,
+    ): MapRender {
+        val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
+        s.path.forEach { xs += it.x; ys += it.y }; s.link.forEach { xs += it.x; ys += it.y }; s.scan.forEach { xs += it.x; ys += it.y }
+        pins.forEach { xs += it.x; ys += it.y }
+        plan?.let { (b, p) -> planCorners(b, p).forEach { xs += it.first; ys += it.second } }
         var minX = (xs.minOrNull() ?: 0f) - 1.5f; var maxX = (xs.maxOrNull() ?: 0f) + 1.5f
         var minY = (ys.minOrNull() ?: 0f) - 1.5f; var maxY = (ys.maxOrNull() ?: 0f) + 1.5f
         if (maxX - minX < 4f) { val c = (minX + maxX) / 2; minX = c - 2; maxX = c + 2 }
@@ -76,26 +131,58 @@ object ReportRenderer {
         val grid = paint(LINE).apply { strokeWidth = 1.5f * u }
         for (gx in ceil(minX).toInt()..floor(maxX).toInt()) c.drawLine(sx(gx.toFloat()), top, sx(gx.toFloat()), top + mapH, grid)
         for (gy in ceil(minY).toInt()..floor(maxY).toInt()) c.drawLine(ox, sy(gy.toFloat()), ox + mapW, sy(gy.toFloat()), grid)
+        // pianta
+        plan?.let { (pb, p) ->
+            c.save()
+            c.clipRect(ox, top, ox + mapW, top + mapH)
+            c.translate(sx(p.x), sy(p.y))
+            c.rotate(Math.toDegrees(p.r.toDouble()).toFloat())
+            c.scale(p.s * k, p.s * k)
+            c.drawBitmap(pb, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = (p.alpha * 255).toInt() })
+            c.restore()
+        }
         // mappa di calore
         if (heat != null && heat.cols > 0 && heat.rows > 0) {
-            val px = IntArray(heat.cols * heat.rows) { i -> val v = heat.values[i]; if (v.isNaN()) 0 else (heatColor(v) and 0x00FFFFFF) or (0xDD shl 24) }
+            val a = if (plan != null) 0xB0 else 0xDD
+            val px = IntArray(heat.cols * heat.rows) { i -> val v = heat.values[i]; if (v.isNaN()) 0 else (heatColor(v) and 0x00FFFFFF) or (a shl 24) }
             val hb = Bitmap.createBitmap(px, heat.cols, heat.rows, Bitmap.Config.ARGB_8888)
             val dst = RectF(sx(heat.x0), sy(heat.y0), sx(heat.x0 + heat.cols * heat.cell), sy(heat.y0 + heat.rows * heat.cell))
             c.drawBitmap(hb, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         }
-        // percorso: bianco con AR, giallo con i soli passi
+        // percorso: bianco con AR, giallo con i soli passi; nessuna linea tra un rilievo e la sua ripresa
         val pp = paint(INK).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u; strokeCap = Paint.Cap.ROUND; alpha = 200 }
         val py = paint(YELLOW).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u; strokeCap = Paint.Cap.ROUND; alpha = 220 }
         s.path.zipWithNext { a, b ->
-            c.drawLine(sx(a.x), sy(a.y), sx(b.x), sy(b.y), if (b.source == PosSource.STEPS) py else pp)
+            if (b.t - a.t <= SurveyStore.GAP_MS) c.drawLine(sx(a.x), sy(a.y), sx(b.x), sy(b.y), if (b.source == PosSource.STEPS) py else pp)
         }
-        // punti di misura della rete connessa
-        if (heat == null) for (m in s.link) c.drawCircle(sx(m.x), sy(m.y), 7f * u, paint(heatColor(m.rssi.toFloat())))
+        // punti di misura (senza mappa di calore)
+        if (heat == null) (dots ?: s.link.map { Triple(it.x, it.y, it.rssi.toFloat()) }).forEach { (x, y, v) ->
+            c.drawCircle(sx(x), sy(y), 7f * u, paint(heatColor(v)))
+        }
         // partenza e arrivo
         s.path.firstOrNull()?.let { c.drawRect(sx(it.x) - 9 * u, sy(it.y) - 9 * u, sx(it.x) + 9 * u, sy(it.y) + 9 * u, paint(INK)) }
         s.path.lastOrNull()?.let {
             c.drawCircle(sx(it.x), sy(it.y), 11f * u, paint(INK))
             c.drawCircle(sx(it.x), sy(it.y), 11f * u, paint(NAVY).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u })
+        }
+        // AP: pieni se segnati, tratteggiati se stimati
+        for (pin in pins) {
+            val x = sx(pin.x); val y = sy(pin.y)
+            if (pin.estimated) {
+                c.drawCircle(x, y, 22f * u, paint(CYAN).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 4f * u; pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f * u, 8f * u), 0f)
+                })
+                c.drawCircle(x, y, 5f * u, paint(CYAN))
+            } else {
+                c.drawCircle(x, y, 17f * u, paint(CYAN))
+                c.drawCircle(x, y, 17f * u, paint(NAVY).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u })
+                c.drawCircle(x, y, 5f * u, paint(NAVY))
+            }
+            val tp = paint(CYAN, 24f * u, !pin.estimated).apply { textAlign = Paint.Align.CENTER }
+            val txt = (if (pin.estimated) "≈ " else "") + pin.label.take(20)
+            val tw = tp.measureText(txt)
+            c.drawRect(x - tw / 2 - 4 * u, y - 52 * u, x + tw / 2 + 4 * u, y - 26 * u, paint(NAVY).apply { alpha = 190 })
+            c.drawText(txt, x, y - 32 * u, tp)
         }
         // scala
         val sb = paint(MUTED).apply { strokeWidth = 4f * u }
@@ -108,15 +195,23 @@ object ReportRenderer {
             val g = paint(0).apply { shader = LinearGradient(pad, 0f, pad + lw, 0f, HEAT_COLORS, null, Shader.TileMode.CLAMP) }
             c.drawRoundRect(RectF(pad, ly, pad + lw, ly + 18 * u), 9 * u, 9 * u, g)
             val lp = paint(MUTED, 24f * u)
-            for ((i, v) in HEAT_STOPS.withIndex()) {
+            for ((i, v) in scale.labels().withIndex()) {
                 val x = pad + lw * i / (HEAT_STOPS.size - 1)
                 lp.textAlign = when (i) { 0 -> Paint.Align.LEFT; HEAT_STOPS.lastIndex -> Paint.Align.RIGHT; else -> Paint.Align.CENTER }
-                c.drawText("${v.toInt()}", x, ly + 48 * u, lp)
+                c.drawText(v, x, ly + 48 * u, lp)
             }
             lp.textAlign = Paint.Align.LEFT
-            c.drawText("dBm · vuoto = non misurato · giallo = tratto stimato con i passi", pad, ly + 80 * u, lp)
+            c.drawText("${scale.unit} · vuoto = non misurato · giallo = tratto stimato con i passi", pad, ly + 80 * u, lp)
         }
-        return bmp
+        return MapRender(bmp, minX, minY, k, ox, top)
+    }
+
+    /** I quattro angoli della pianta, in metri. */
+    fun planCorners(b: Bitmap, p: PlanInfo): List<Pair<Float, Float>> {
+        val cs = kotlin.math.cos(p.r); val sn = kotlin.math.sin(p.r)
+        return listOf(0f to 0f, b.width.toFloat() to 0f, 0f to b.height.toFloat(), b.width.toFloat() to b.height.toFloat()).map { (u, v) ->
+            (p.x + p.s * (u * cs - v * sn)) to (p.y + p.s * (u * sn + v * cs))
+        }
     }
 
     /** Grafico dei canali di una banda: ogni AP è una "collina" larga quanto il suo canale, alta quanto il segnale. */

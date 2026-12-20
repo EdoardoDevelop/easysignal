@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +32,10 @@ import android.graphics.Bitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -96,6 +102,12 @@ fun SurveyScreen(vm: MeasureViewModel) {
 
     var correcting by remember { mutableStateOf(false) }
     var showHeat by remember { mutableStateOf(false) }
+    var newSurvey by remember { mutableStateOf(false) }
+    var resumed by remember { mutableStateOf(false) }
+    val resumeTick by vm.resumeTick.collectAsStateWithLifecycle()
+    LaunchedEffect(resumeTick) { if (resumeTick > 0) { correcting = true; resumed = true } }
+    val net by vm.speedTester.state.collectAsStateWithLifecycle()
+    val livePlan by vm.livePlan.collectAsStateWithLifecycle()
 
     // mappa di calore: ricalcolata (nel nucleo Rust, fuori dal thread principale) quando arrivano misure o correzioni
     val heat by produceState<HeatImage?>(null, showHeat, info.linkSamples, vm.correctionCount, info.startedAt) {
@@ -122,7 +134,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
         Box(Modifier.fillMaxWidth().height(if (tracker != null) 160.dp else 84.dp).clip(RoundedCornerShape(14.dp)).background(SSurface)) {
             // key: se il tracker viene ricreato (AR spento e riacceso) serve una vista nuova
             if (tracker != null) key(tracker) { AndroidView(factory = { tracker.view }, modifier = Modifier.fillMaxSize()) }
-            Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.padding(8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val (label, color) = when {
                     pos.arTracking -> "AR ok" to Color(0xFF34D399)
                     tracker != null && pos.arReason != null && pos.arReason != "perso" -> "AR incerto · uso i passi" to Color(0xFFFACC15)
@@ -133,8 +145,10 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 Pill(label, color)
                 Pill("± %.1f m".format(pos.uncertaintyM), SMuted)
                 if (tracker != null) Pill("punti ${pos.features}", if (pos.features < 25) Color(0xFFFACC15) else SMuted)
+                if (net.latencyOn) Pill("ping " + (net.lastGatewayMs?.let { "%.0f".format(it) } ?: "–") + " / " +
+                    (net.lastInternetMs?.let { "%.0f ms".format(it) } ?: "– ms"), latencyColor(net.lastGatewayMs))
             }
-            Row(Modifier.align(Alignment.BottomStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.align(Alignment.BottomStart).padding(8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Pill("passo %.2f m%s".format(pos.stepLengthM, if (pos.stepCalibrated) " ✓" else ""), if (pos.stepCalibrated) Color(0xFF34D399) else SMuted)
                 if (vm.barometer.available) Pill("piano %+d · %+.1f m".format(pos.floor, pos.heightM), if (pos.floor != 0) Color(0xFF22D3EE) else SMuted)
                 val rttCount = wifi.rtt.size
@@ -153,7 +167,10 @@ fun SurveyScreen(vm: MeasureViewModel) {
             else -> null
         }
         warn?.let { Banner(it, Color(0xFF3A3316), Color(0xFFFEF08A)) }
-        if (correcting) Banner("Tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFF123A2C), Color(0xFFA7F3D0))
+        if (correcting && resumed) Banner("Rilievo ripreso. Vai al punto dove avevi finito (cerchio bianco) e premi Annulla, " +
+            "oppure tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFF123A2C), Color(0xFFA7F3D0))
+        else if (correcting) Banner("Tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFF123A2C), Color(0xFFA7F3D0))
+        net.error?.let { Banner(it, Color(0xFF3A1E24), Color(0xFFFECACA)) }
         val speed = remember(pos.pathVersion) { recentSpeed(vm) }
         if (info.active && speed > 0.8f) Banner("Rallenta: ~%.1f m/s. Il segnale si aggiorna ogni ~2,5 s.".format(speed), Color(0xFF3A1E24), Color(0xFFFECACA))
 
@@ -182,15 +199,44 @@ fun SurveyScreen(vm: MeasureViewModel) {
             FilterChip(selected = showHeat, onClick = { showHeat = true }, label = { Text("Mappa di calore") })
             if (showHeat) heat?.let { Text("misurato %d%%".format((it.coverage * 100).toInt()), color = SMuted, fontSize = 12.sp) }
         }
-        SurveyMap(vm, pos.pathVersion, info.version, correcting, if (showHeat) heat else null, Modifier.weight(1f)) { x, y ->
-            vm.correctTo(x, y); correcting = false
+        SurveyMap(vm, pos.pathVersion, info.version, correcting, if (showHeat) heat else null, livePlan, Modifier.weight(1f)) { x, y ->
+            vm.correctTo(x, y); correcting = false; resumed = false
         }
         if (showHeat) HeatLegend()
 
+        // ---- comandi durante il rilievo: segnare un AP, prova di velocità
+        if (info.active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            var apMenu by remember { mutableStateOf(false) }
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(onClick = { apMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("📍 AP qui") }
+                DropdownMenu(expanded = apMenu, onDismissRequest = { apMenu = false }) {
+                    Text("Quale AP è qui vicino?", color = SMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                    val l = wifi.link
+                    if (l != null) DropdownMenuItem(text = { Text("● ${l.ssid} (connesso, ${bandOf(l.frequencyMhz)})") },
+                        onClick = { vm.markApHere(l.bssid, l.ssid); apMenu = false })
+                    for (ap in wifi.aps.filter { it.bssid != l?.bssid }.take(8)) DropdownMenuItem(
+                        text = { Text("${ap.ssid} · ${bandOf(ap.frequencyMhz)} · ${ap.rssi} dBm", fontSize = 13.sp) },
+                        onClick = { vm.markApHere(ap.bssid, ap.ssid); apMenu = false })
+                }
+            }
+            OutlinedButton(onClick = { vm.speedTester.download() }, enabled = !net.downloading, modifier = Modifier.weight(1f)) {
+                Text(when {
+                    net.downloading -> net.downloadProgressMbps?.let { "%.0f Mbit/s…".format(it) } ?: "Misuro…"
+                    net.lastMbps != null -> "⚡ Velocità qui (%.0f)".format(net.lastMbps)
+                    else -> "⚡ Velocità qui"
+                }, maxLines = 1)
+            }
+        }
+
+        if (newSurvey) NewSurveyDialog(vm, arSupported, camOk, stepsOk) { newSurvey = false }
+
         // ---- comandi
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            Button(onClick = vm::toggleSurvey, modifier = Modifier.weight(1f)) { Text(if (info.active) "Ferma" else "Avvia rilievo") }
-            OutlinedButton(onClick = { correcting = !correcting }, enabled = info.active, modifier = Modifier.weight(1f)) {
+            Button(onClick = { if (info.active) vm.toggleSurvey() else newSurvey = true }, modifier = Modifier.weight(1.3f),
+                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(if (info.active) "Ferma" else "Nuovo rilievo", maxLines = 1)
+            }
+            OutlinedButton(onClick = { correcting = !correcting; resumed = false }, enabled = info.active, modifier = Modifier.weight(1f)) {
                 Text(if (correcting) "Annulla" else "⌖ Correggi")
             }
             val saved by vm.saved.collectAsStateWithLifecycle()
@@ -198,6 +244,15 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 enabled = saved.isNotEmpty() && !info.active) { Text("Apri") }
         }
     }
+}
+
+private val planImages = java.util.WeakHashMap<Bitmap, ImageBitmap>()
+
+fun latencyColor(ms: Float?): Color = when {
+    ms == null -> Color(0xFFEF4444)
+    ms < 10 -> Color(0xFF34D399)
+    ms < 30 -> Color(0xFFFACC15)
+    else -> Color(0xFFFB923C)
 }
 
 private fun recentSpeed(vm: MeasureViewModel): Float {
@@ -221,7 +276,7 @@ private fun arReason(r: String) = when (r) {
 @Composable
 private fun SurveyMap(
     vm: MeasureViewModel, pathVersion: Int, dataVersion: Int, correcting: Boolean, heat: HeatImage?,
-    modifier: Modifier, onTap: (Float, Float) -> Unit,
+    plan: Pair<Bitmap, PlanInfo>?, modifier: Modifier, onTap: (Float, Float) -> Unit,
 ) {
     // trasformazione mondo (metri) → schermo, ricalcolata a ogni disegno
     var view by remember { mutableStateOf(MapView(0f, 0f, 1f)) }
@@ -249,6 +304,16 @@ private fun SurveyMap(
         for (gx in gx0..gx1) drawLine(SLine.copy(alpha = .5f), s(gx.toFloat(), gy0.toFloat()), s(gx.toFloat(), gy1.toFloat()), 1f)
         for (gy in gy0..gy1) drawLine(SLine.copy(alpha = .5f), s(gx0.toFloat(), gy.toFloat()), s(gx1.toFloat(), gy.toFloat()), 1f)
 
+        // pianta (se il rilievo ripreso ne ha una), sotto a tutto
+        plan?.let { (bmp, p) ->
+            val o = s(p.x, p.y)
+            val img = planImages.getOrPut(bmp) { bmp.asImageBitmap() }
+            withTransform({
+                translate(o.x, o.y)
+                rotate(Math.toDegrees(p.r.toDouble()).toFloat(), pivot = Offset.Zero)
+                scale(p.s * k, p.s * k, pivot = Offset.Zero)
+            }) { drawImage(img, alpha = p.alpha) }
+        }
         // mappa di calore sotto al percorso (celle non misurate trasparenti)
         heat?.let { h ->
             val o = s(h.x0, h.y0)
@@ -260,6 +325,7 @@ private fun SurveyMap(
         // percorso (tratteggio giallo dove la posizione veniva dai soli passi)
         for (i in 1 until path.size) {
             val a = path[i - 1]; val b = path[i]
+            if (b.t - a.t > SurveyStore.GAP_MS) continue   // ripresa: niente linea tra le due sessioni
             drawLine(if (b.source == PosSource.STEPS) Color(0x99FACC15) else Color(0x55FFFFFF), s(a.x, a.y), s(b.x, b.y), 3f)
         }
         // misure dell'AP connesso, posizionate per ora sul percorso
@@ -267,6 +333,14 @@ private fun SurveyMap(
             val p = vm.engine.positionAt(m.t) ?: continue
             if (heat != null) drawCircle(Color.White.copy(alpha = .6f), radius = 3.5f, center = s(p.x, p.y))
             else drawCircle(Color(heatColor(m.rssi.toFloat())), radius = 9f, center = s(p.x, p.y))
+        }
+        // AP segnati
+        for (m in vm.survey.marks) {
+            val p = if (m.x != null && m.y != null) Offset(m.x, m.y) else vm.engine.positionAt(m.t)?.let { Offset(it.x, it.y) } ?: continue
+            val o = s(p.x, p.y)
+            drawCircle(Color(0xFF22D3EE), radius = 13f, center = o)
+            drawCircle(SNavy, radius = 13f, center = o, style = Stroke(4f))
+            drawCircle(SNavy, radius = 4f, center = o)
         }
         // partenza
         path.firstOrNull()?.let { val o = s(it.x, it.y); drawRect(Color.White, Offset(o.x - 9, o.y - 9), Size(18f, 18f), style = Stroke(4f)) }

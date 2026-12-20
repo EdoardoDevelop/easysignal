@@ -23,15 +23,16 @@ class Exporter(private val context: Context) {
 
     fun csv(s: SavedSurvey): File = File(dir, baseName(s) + ".csv").also { s.csvFile.copyTo(it, overwrite = true) }
 
-    fun jpg(s: SavedSurvey, src: HeatSource): File {
+    fun jpg(s: SavedSurvey, src: HeatSource, plan: Pair<Bitmap, PlanInfo>? = null): File {
         val heat = NativeCore.heatmap(heatPoints(s, src))
-        val bmp = ReportRenderer.map(s, heat, 2160, s.meta.name, subtitle(s) + " · " + sourceLabel(s, src), legend = true)
+        val bmp = ReportRenderer.map(s, heat, 2160, s.meta.name, subtitle(s) + " · " + sourceLabel(s, src), legend = true,
+            scale = src.scale, plan = plan, pins = WifiAnalysis.pins(s, src)).bitmap
         val f = File(dir, baseName(s) + ".jpg")
         f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
         return f
     }
 
-    fun pdf(s: SavedSurvey): File {
+    fun pdf(s: SavedSurvey, plan: Pair<Bitmap, PlanInfo>? = null): File {
         val doc = PdfDocument()
         val pw = 595; val ph = 842; val m = 36f          // A4 in punti
         var pageNo = 0
@@ -81,9 +82,27 @@ class Exporter(private val context: Context) {
             .joinToString("   ") { (lab, v) -> "$lab: ${(v * 100).toInt()}%" }, 8.5f, gap = 4f)
         val roam = WifiAnalysis.roamingCount(s)
         if (roam > 0) text("Passaggi tra AP (roaming): $roam", 8.5f)
+        fun st(label: String, v: List<Float>, unit: String) = WifiAnalysis.stat(v)?.let {
+            text("$label: min ${"%.0f".format(it.min)} · mediana ${"%.0f".format(it.median)} · max ${"%.0f".format(it.max)} $unit (${it.n} misure)", 8.5f)
+        }
+        st("Latenza verso il router", s.latency.mapNotNull { it.gatewayMs }, "ms")
+        st("Latenza verso internet", s.latency.mapNotNull { it.internetMs }, "ms")
+        st("Velocità di download", s.speed.map { it.mbps }, "Mbit/s")
+        val lost = s.latency.count { it.gatewayMs == null }
+        if (lost > 0) text("Ping al router senza risposta: $lost su ${s.latency.size}", 8.5f)
         y += 6f
         val heat = NativeCore.heatmap(heatPoints(s, HeatSource.Connected))
-        image(ReportRenderer.map(s, heat, 1600, legend = true), maxH = ph - y - m)
+        image(ReportRenderer.map(s, heat, 1600, legend = true, plan = plan, pins = WifiAnalysis.pins(s)).bitmap, maxH = ph - y - m)
+        // mappe di latenza e velocità, se misurate
+        val extra = listOf(HeatSource.LatencyGateway to "Latenza verso il router", HeatSource.Download to "Velocità di download")
+            .filter { sourceValues(s, it.first).size >= 3 }
+        for ((src, label) in extra) {
+            newPage()
+            text(label, 16f, bold = true, gap = 8f)
+            val hg = NativeCore.heatmap(heatPoints(s, src))
+            image(ReportRenderer.map(s, hg, 1600, legend = true, scale = src.scale, plan = plan, pins = WifiAnalysis.pins(s),
+                dots = sourceValues(s, src).map { (x, yy, v) -> Triple(x, yy, src.scale.toPseudo(v)) }).bitmap, maxH = ph - y - m)
+        }
 
         // ---- canali
         newPage()
@@ -110,6 +129,10 @@ class Exporter(private val context: Context) {
                 (if (a.connected) "● " else "") + a.ssid.take(22), a.bssid, "${a.channel}", "${a.widthMhz} MHz",
                 a.standard.ifEmpty { "–" }.take(14), a.security.ifEmpty { "–" }.take(16), "${a.rssiMax}/${a.rssiAvg}/${a.rssiMin} · ${a.count}",
             ))
+        }
+        if (s.marks.isNotEmpty()) {
+            y += 6f; text("Posizione degli AP segnata", 11f, bold = true)
+            for (mk in s.marks) text("${mk.ssid.ifBlank { "–" }} · ${mk.bssid} · x %.1f m, y %.1f m".format(mk.x, mk.y), 8.5f)
         }
         if (s.rtt.isNotEmpty()) {
             y += 6f; text("Distanze Wi-Fi RTT", 11f, bold = true)
@@ -145,6 +168,10 @@ class Exporter(private val context: Context) {
 
         fun sourceLabel(s: SavedSurvey, src: HeatSource) = when (src) {
             HeatSource.Connected -> "rete connessa" + (s.link.lastOrNull()?.let { " (${it.ssid})" } ?: "")
+            HeatSource.LinkRate -> "velocità di collegamento"
+            HeatSource.LatencyGateway -> "latenza verso il router"
+            HeatSource.LatencyInternet -> "latenza verso internet"
+            HeatSource.Download -> "velocità di download"
             is HeatSource.Ap -> src.label
         }
     }
