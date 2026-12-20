@@ -21,7 +21,7 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.atan2
 
 /** Pose della camera ricevuta dall'AR (thread GL). */
-data class ArPose(val t: Long, val x: Float, val z: Float, val forwardYaw: Float, val tracking: Boolean, val reason: String)
+data class ArPose(val t: Long, val x: Float, val z: Float, val forwardYaw: Float, val tracking: Boolean, val reason: String, val features: Int = 0)
 
 /**
  * Tracciamento ARCore. Mostra l'anteprima della camera in una GLSurfaceView
@@ -115,7 +115,9 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
         if (cam.trackingState == TrackingState.TRACKING) {
             val p = cam.pose
             val z = p.zAxis // la camera guarda verso -Z
-            onPose(ArPose(now, p.tx(), p.tz(), atan2(-z[0], z[2]), true, ""))
+            // quanti punti visivi sta seguendo l'AR: al buio o davanti a un muro vicino sono pochissimi
+            val features = runCatching { frame.acquirePointCloud().use { it.points.remaining() / 4 } }.getOrDefault(0)
+            onPose(ArPose(now, p.tx(), p.tz(), atan2(-z[0], z[2]), true, "", features))
         } else {
             onPose(ArPose(now, 0f, 0f, 0f, false, cam.trackingFailureReason.name))
         }

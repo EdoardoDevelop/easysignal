@@ -8,6 +8,11 @@ import android.content.IntentFilter
 import android.location.LocationManager
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
+import android.net.wifi.rtt.RangingRequest
+import android.net.wifi.rtt.RangingResult
+import android.net.wifi.rtt.RangingResultCallback
+import android.net.wifi.rtt.WifiRttManager
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
@@ -37,7 +42,15 @@ data class ApReading(
     val rssi: Int,
     val frequencyMhz: Int,
     val ageMs: Long,
+    val rttResponder: Boolean = false,   // l'AP supporta la misura di distanza Wi-Fi RTT (802.11mc)
+    val widthMhz: Int = 20,              // larghezza del canale
+    val centerMhz: Int = 0,              // frequenza centrale del canale largo (0 = come frequencyMhz)
+    val standard: String = "",           // Wi-Fi 4/5/6/6E/7
+    val security: String = "",           // Aperta / WEP / WPA2 / WPA3 / Enterprise...
 )
+
+/** Distanza da un AP misurata con Wi-Fi RTT. */
+data class RttReading(val timeMs: Long, val bssid: String, val distanceM: Float, val stdDevM: Float, val rssi: Int)
 
 data class ScanStats(
     val requested: Int = 0,
@@ -59,6 +72,8 @@ data class MonitorState(
     val scanIntervalMs: Long = 2_000,
     val throttleEnabled: Boolean? = null,               // null = non rilevabile (Android < 11)
     val locationEnabled: Boolean = true,
+    val rttSupported: Boolean = false,                  // il telefono sa misurare distanze RTT
+    val rtt: Map<String, RttReading> = emptyMap(),      // ultime distanze per BSSID
 )
 
 /**
@@ -73,7 +88,12 @@ class WifiMonitor(
     private val onLink: (LinkReading) -> Unit,
     private val onScan: (timeMs: Long, fresh: Boolean, aps: List<ApReading>) -> Unit,
     private val onEvent: (timeMs: Long, text: String) -> Unit,
+    private val onRtt: (List<RttReading>) -> Unit = {},
 ) {
+    private val rttManager: WifiRttManager? =
+        if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_RTT))
+            context.getSystemService(Context.WIFI_RTT_RANGING_SERVICE) as? WifiRttManager else null
+    private var rttBusy = false
     private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     private val location = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
@@ -130,7 +150,7 @@ class WifiMonitor(
     fun refreshEnvironment() {
         val throttle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) wifi.isScanThrottleEnabled else null
         val loc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) location.isLocationEnabled else true
-        _state.update { it.copy(throttleEnabled = throttle, locationEnabled = loc) }
+        _state.update { it.copy(throttleEnabled = throttle, locationEnabled = loc, rttSupported = rttManager?.isAvailable == true) }
     }
 
     private fun restartScanLoop() {
@@ -168,6 +188,11 @@ class WifiMonitor(
                 rssi = r.level,
                 frequencyMhz = r.frequency,
                 ageMs = ((bootNowUs - r.timestamp) / 1000).coerceAtLeast(0),
+                rttResponder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && r.is80211mcResponder,
+                widthMhz = widthOf(r.channelWidth),
+                centerMhz = if (r.channelWidth != ScanResult.CHANNEL_WIDTH_20MHZ && r.centerFreq0 > 0) r.centerFreq0 else r.frequency,
+                standard = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) standardOf(r.wifiStandard, r.frequency) else "",
+                security = securityOf(r.capabilities ?: ""),
             )
         }.sortedByDescending { it.rssi }
 
@@ -189,6 +214,38 @@ class WifiMonitor(
             s.copy(aps = aps, scan = stats)
         }
         onScan(now, fresh, aps)
+        if (fresh) rangeResponders(results)
+    }
+
+    /** Misura la distanza dagli AP che supportano RTT (se ce ne sono e se il telefono può). */
+    @SuppressLint("MissingPermission")
+    private fun rangeResponders(results: List<ScanResult>) {
+        val mgr = rttManager ?: return
+        if (rttBusy || !mgr.isAvailable || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val responders = results.filter { it.is80211mcResponder }.sortedByDescending { it.level }
+            .take(RangingRequest.getMaxPeers())
+        if (responders.isEmpty()) return
+        val req = RangingRequest.Builder().addAccessPoints(responders).build()
+        rttBusy = true
+        try {
+            mgr.startRanging(req, context.mainExecutor, object : RangingResultCallback() {
+                override fun onRangingFailure(code: Int) { rttBusy = false }
+                override fun onRangingResults(list: List<RangingResult>) {
+                    rttBusy = false
+                    val now = System.currentTimeMillis()
+                    val ok = list.filter { it.status == RangingResult.STATUS_SUCCESS }.map {
+                        RttReading(now, it.macAddress?.toString() ?: "", it.distanceMm / 1000f, it.distanceStdDevMm / 1000f, it.rssi)
+                    }
+                    if (ok.isNotEmpty()) {
+                        _state.update { s -> s.copy(rtt = s.rtt + ok.associateBy { it.bssid }) }
+                        onRtt(ok)
+                    }
+                }
+            })
+        } catch (e: Exception) {
+            rttBusy = false
+            onEvent(System.currentTimeMillis(), "RTT non disponibile: ${e.javaClass.simpleName}")
+        }
     }
 
     @Suppress("DEPRECATION") // connectionInfo funziona ancora ed è la lettura più veloce del segnale
@@ -233,6 +290,43 @@ fun channelOf(freqMhz: Int): Int = when (freqMhz) {
     in 5150..5895 -> (freqMhz - 5000) / 5
     in 5925..7125 -> (freqMhz - 5950) / 5
     else -> 0
+}
+
+fun widthOf(cw: Int): Int = when (cw) {
+    ScanResult.CHANNEL_WIDTH_40MHZ -> 40
+    ScanResult.CHANNEL_WIDTH_80MHZ -> 80
+    ScanResult.CHANNEL_WIDTH_160MHZ, ScanResult.CHANNEL_WIDTH_80MHZ_PLUS_MHZ -> 160
+    5 -> 320 // CHANNEL_WIDTH_320MHZ (Android 13+)
+    else -> 20
+}
+
+fun standardOf(std: Int, freq: Int): String = when (std) {
+    1 -> "Wi-Fi legacy (a/b/g)"
+    4 -> "Wi-Fi 4 (n)"
+    5 -> "Wi-Fi 5 (ac)"
+    6 -> if (freq >= 5925) "Wi-Fi 6E (ax)" else "Wi-Fi 6 (ax)"
+    7 -> "WiGig (ad)"
+    8 -> "Wi-Fi 7 (be)"
+    else -> ""
+}
+
+/** Sicurezza leggibile dalla stringa capabilities di Android, es. "[WPA2-PSK-CCMP][RSN-SAE-CCMP][ESS]". */
+fun securityOf(cap: String): String {
+    val sae = "SAE" in cap; val owe = "OWE" in cap
+    val eap = "EAP" in cap; val psk = "PSK" in cap
+    val wpa2 = "WPA2" in cap || "RSN" in cap; val wpa1 = "[WPA-" in cap
+    return when {
+        eap && sae -> "WPA3 Enterprise"
+        eap -> if (wpa2) "WPA2 Enterprise" else "WPA Enterprise"
+        sae && psk -> "WPA2/WPA3"
+        sae -> "WPA3"
+        owe -> "OWE (aperta cifrata)"
+        psk && wpa1 && wpa2 -> "WPA/WPA2"
+        psk && wpa2 -> "WPA2"
+        psk -> "WPA"
+        "WEP" in cap -> "WEP (insicura)"
+        else -> "Aperta"
+    }
 }
 
 fun bandOf(freqMhz: Int): String = when {

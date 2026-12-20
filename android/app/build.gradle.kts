@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,13 +15,30 @@ android {
         applicationId = "app.easysignal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-prototipo"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    // Firma della release: la chiave e le password stanno FUORI dal repository, in un file indicato da
+    // keystore.properties (storeFile, storePassword, keyAlias, keyPassword) o dalla variabile EASYSIGNAL_KEYSTORE_PROPS.
+    // Senza quel file la release si compila ma non è firmata.
+    val keyProps = Properties().apply {
+        val f = System.getenv("EASYSIGNAL_KEYSTORE_PROPS")?.let { file(it) } ?: rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    signingConfigs {
+        if (keyProps.containsKey("storeFile")) create("release") {
+            storeFile = file(keyProps.getProperty("storeFile"))
+            storePassword = keyProps.getProperty("storePassword")
+            keyAlias = keyProps.getProperty("keyAlias")
+            keyPassword = keyProps.getProperty("keyPassword")
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
     compileOptions {

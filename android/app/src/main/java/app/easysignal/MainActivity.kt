@@ -70,6 +70,60 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = Navy) { AppRoot(vm) }
             }
         }
+        debugIntent(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        debugIntent(intent)
+    }
+
+    /**
+     * Solo nella versione di debug: comandi da adb per provare l'archivio senza toccare lo schermo.
+     *   adb shell am start -n app.easysignal/.MainActivity --es apri <id> --ei sezione 0|1|2 --es esporta csv|pdf|jpg
+     *   … --es rilievo avvia|ap|velocita|ferma   oppure   --es rilievo riprendi --es id <id>
+     *   … --es pianta_prova <id>                 (pianta disegnata, per provare allineamento ed esportazione)
+     * I file esportati restano in cache/export (nessuna condivisione).
+     */
+    private fun debugIntent(i: android.content.Intent?) {
+        if (i == null || applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        // rilievo: avvia / AP qui / velocità / ferma / riprendi
+        when (i.getStringExtra("rilievo")) {
+            "avvia" -> vm.startSurvey(i.getStringExtra("nome") ?: "Prova debug", latency = true)
+            "ap" -> vm.monitor.state.value.link?.let { vm.markApHere(it.bssid, it.ssid) }
+            "velocita" -> vm.speedTester.download()
+            "ferma" -> if (vm.survey.active) vm.toggleSurvey()
+            "riprendi" -> i.getStringExtra("id")?.let { vm.resumeSurvey(it) }
+        }
+        // pianta di prova (stanze disegnate) sul rilievo indicato
+        i.getStringExtra("pianta_prova")?.let { id ->
+            Thread {
+                runCatching {
+                    val s = vm.store.load(id) ?: error("rilievo $id non trovato")
+                    val b = android.graphics.Bitmap.createBitmap(1000, 1400, android.graphics.Bitmap.Config.ARGB_8888)
+                    val c = android.graphics.Canvas(b); c.drawColor(android.graphics.Color.WHITE)
+                    val pen = android.graphics.Paint().apply { color = android.graphics.Color.DKGRAY; strokeWidth = 14f; style = android.graphics.Paint.Style.STROKE }
+                    c.drawRect(20f, 20f, 980f, 1380f, pen); c.drawLine(20f, 600f, 600f, 600f, pen); c.drawLine(600f, 20f, 600f, 1000f, pen)
+                    c.drawLine(20f, 1000f, 980f, 1000f, pen)
+                    vm.setPlan(id, b, PlanImport.initialPlacement(s, b).copy(file = "${id}_pianta.png"))
+                    android.util.Log.i("EasySignal", "pianta di prova impostata su $id")
+                }.onFailure { android.util.Log.e("EasySignal", "pianta di prova non riuscita", it) }
+            }.start()
+        }
+        i.getStringExtra("apri")?.let { id ->
+            vm.openSaved.value = id
+            if (i.hasExtra("sezione")) vm.openSection.value = i.getIntExtra("sezione", 0)
+            i.getStringExtra("esporta")?.let { kind ->
+                Thread {
+                    runCatching {
+                        val s = vm.store.load(id) ?: error("rilievo $id non trovato")
+                        val plan = s.meta.plan?.let { p -> vm.store.loadPlanBitmap(id)?.let { it to p } }
+                        val f = when (kind) { "csv" -> vm.exporter.csv(s); "pdf" -> vm.exporter.pdf(s, plan); else -> vm.exporter.jpg(s, HeatSource.Connected, plan) }
+                        android.util.Log.i("EasySignal", "esportato ${f.absolutePath} (${f.length()} byte)")
+                    }.onFailure { android.util.Log.e("EasySignal", "esportazione $kind non riuscita", it) }
+                }.start()
+            }
+        }
     }
 }
 
@@ -80,7 +134,16 @@ fun AppRoot(vm: MeasureViewModel) {
         mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        hasPermission = it[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        hasPermission = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+    val wifiPerms = buildList {
+        add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (android.os.Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES) // serve per RTT
+    }.toTypedArray()
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && hasPermission &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
+        ) permLauncher.launch(wifiPerms)
     }
 
     // avvia la misura quando l'app è in primo piano e il permesso c'è
@@ -103,18 +166,24 @@ fun AppRoot(vm: MeasureViewModel) {
         TabRow(selectedTabIndex = tab, containerColor = Navy, contentColor = Strong) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Misura") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Rilievo") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Salvati") })
         }
+        val openSaved by vm.openSaved.collectAsStateWithLifecycle()
+        LaunchedEffect(openSaved) { if (openSaved != null) tab = 2 }
+        val resumeTick by vm.resumeTick.collectAsStateWithLifecycle()
+        LaunchedEffect(resumeTick) { if (resumeTick > 0) tab = 1 }
         Spacer(Modifier.height(8.dp))
-        if (!hasPermission) {
+        if (tab == 2) SavedScreen(vm)
+        else if (!hasPermission) {
             Column(Modifier.padding(16.dp)) {
                 Text("Serve il permesso posizione per leggere il Wi-Fi.", color = Ink)
                 Spacer(Modifier.height(8.dp))
                 Button(onClick = {
-                    permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    permLauncher.launch(wifiPerms)
                 }) { Text("Concedi") }
             }
         } else if (tab == 0) MeasureScreen(vm, hasPermission) {
-            permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            permLauncher.launch(wifiPerms)
         } else SurveyScreen(vm)
     }
 }
@@ -155,6 +224,22 @@ fun MeasureScreen(vm: MeasureViewModel, hasPermission: Boolean, requestPermissio
                     warn = t != false,
                     action = if (t == false) null else "Apri",
                 ) { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+            }
+        }
+
+        item {
+            Card {
+                val responders = state.aps.count { it.rttResponder }
+                Check(
+                    ok = state.rttSupported && responders > 0,
+                    title = "Wi-Fi RTT (distanza dagli AP)",
+                    subtitle = when {
+                        !state.rttSupported -> "Il telefono non lo supporta o è disattivato."
+                        responders == 0 -> "Il telefono lo supporta, ma nessun AP visibile risponde alle misure RTT."
+                        else -> "$responders AP compatibili · distanze misurate: ${state.rtt.size}"
+                    },
+                    warn = true,
+                ) {}
             }
         }
 
@@ -204,7 +289,7 @@ fun MeasureScreen(vm: MeasureViewModel, hasPermission: Boolean, requestPermissio
         }
 
         item { Text("Access point (ultima scansione)", color = Ink, fontWeight = FontWeight.SemiBold) }
-        items(state.aps, key = { it.bssid + it.frequencyMhz }) { ap -> ApRow(ap, connected = ap.bssid == state.link?.bssid) }
+        items(state.aps, key = { it.bssid + it.frequencyMhz }) { ap -> ApRow(ap, connected = ap.bssid == state.link?.bssid, rtt = state.rtt[ap.bssid]) }
         if (state.aps.isEmpty()) item { Text("Nessun risultato ancora.", color = Muted, fontSize = 13.sp) }
     }
 }
@@ -283,7 +368,7 @@ private fun Sparkline(history: List<LinkReading>) {
 }
 
 @Composable
-private fun ApRow(ap: ApReading, connected: Boolean) {
+private fun ApRow(ap: ApReading, connected: Boolean, rtt: RttReading? = null) {
     Row(
         Modifier.fillMaxWidth().background(Surface1, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -293,6 +378,8 @@ private fun ApRow(ap: ApReading, connected: Boolean) {
             Text("${ap.bssid} · ${bandOf(ap.frequencyMhz)} · ch ${channelOf(ap.frequencyMhz)} · ${ap.ageMs / 1000} s fa",
                 color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
+        if (rtt != null) Text("%.1f m  ".format(rtt.distanceM), color = Color(0xFF22D3EE), fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        else if (ap.rttResponder) Text("RTT  ", color = Color(0xFF22D3EE), fontSize = 11.sp)
         Text("${ap.rssi}", color = rssiColor(ap.rssi), fontSize = 18.sp, fontFamily = FontFamily.Monospace)
     }
 }

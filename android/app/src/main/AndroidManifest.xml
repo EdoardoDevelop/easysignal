@@ -3,9 +3,15 @@
 
     <!-- Lettura Wi-Fi: Android richiede la posizione per vedere BSSID e risultati delle scansioni -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- prove di latenza e velocità -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Android 13+: necessario per le misure di distanza Wi-Fi RTT -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+    <uses-feature android:name="android.hardware.wifi.rtt" android:required="false" />
 
     <!-- Posizione: AR (fotocamera) e contapassi -->
     <uses-permission android:name="android.permission.CAMERA" />

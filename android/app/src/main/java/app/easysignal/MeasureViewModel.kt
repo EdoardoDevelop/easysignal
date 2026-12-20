@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import app.easysignal.position.ArPose
 import app.easysignal.position.PositionEngine
 import app.easysignal.position.StepTracker
+import app.easysignal.position.Barometer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,7 @@ data class SurveyInfo(
     val startedAt: Long = 0,
     val linkSamples: Int = 0,
     val scanSamples: Int = 0,
+    val apCount: Int = 0,
     val version: Int = 0,
     val arMessage: String? = null,
     val arFailure: String = "",
@@ -44,8 +46,90 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     val survey = SurveySession(engine)
     private val _survey = MutableStateFlow(SurveyInfo())
     val surveyInfo: StateFlow<SurveyInfo> = _survey
-    val steps = StepTracker(app) { t, yaw -> engine.onStep(t, yaw) }
+    val steps = StepTracker(app) { t, yaw, factor -> engine.onStep(t, yaw, factor) }
+    val barometer = Barometer(app) { h, f -> viewModelScope.launch(Dispatchers.Main) { engine.onAltitude(h, f) } }
     private var stepsRunning = false
+
+    // ---- archivio
+    val store = SurveyStore(app)
+    val exporter = Exporter(app)
+    private val _saved = MutableStateFlow<List<SavedMeta>>(emptyList())
+    val saved: StateFlow<List<SavedMeta>> = _saved
+    /** Rilievo appena salvato, per chiedere il nome. */
+    private val _justSaved = MutableStateFlow<SavedMeta?>(null)
+    val justSaved: StateFlow<SavedMeta?> = _justSaved
+    /** Rilievo da aprire nella scheda Salvati (null = elenco). */
+    val openSaved = MutableStateFlow<String?>(null)
+    /** Sezione del dettaglio da mostrare (0 mappa, 1 reti, 2 canali): usata dai comandi di debug. */
+    val openSection = MutableStateFlow<Int?>(null)
+
+    fun refreshSaved() { viewModelScope.launch(Dispatchers.IO) { _saved.value = store.list() } }
+    fun renameSaved(id: String, name: String) {
+        viewModelScope.launch(Dispatchers.IO) { store.rename(id, name); _saved.value = store.list() }
+    }
+    fun deleteSaved(id: String) {
+        viewModelScope.launch(Dispatchers.IO) { store.delete(id); _saved.value = store.list() }
+        if (openSaved.value == id) openSaved.value = null
+    }
+    fun dismissJustSaved() { _justSaved.value = null }
+
+    // ---- latenza e velocità
+    val speedTester = SpeedTester(app, viewModelScope,
+        onLatency = { s -> viewModelScope.launch(Dispatchers.Main) { survey.onLatency(s); publishSurvey() } },
+        onSpeed = { s -> viewModelScope.launch(Dispatchers.Main) { survey.onSpeed(s); publishSurvey() } },
+    )
+
+    /** Pianta mostrata sulla mappa dal vivo (quando si riprende un rilievo che ne ha una). */
+    private val _livePlan = MutableStateFlow<Pair<android.graphics.Bitmap, PlanInfo>?>(null)
+    val livePlan: StateFlow<Pair<android.graphics.Bitmap, PlanInfo>?> = _livePlan
+
+    /** Avvia un rilievo nuovo dal flusso "Nuovo rilievo". */
+    fun startSurvey(name: String, latency: Boolean) {
+        if (survey.active) return
+        barometer.resetBaseline()
+        _livePlan.value = null
+        survey.start(System.currentTimeMillis(), name.trim().ifEmpty { null })
+        if (latency) speedTester.startLatency()
+        publishSurvey()
+    }
+
+    /** Riprende un rilievo salvato: le misure vecchie restano, si continua dal suo ultimo punto. */
+    fun resumeSurvey(id: String, latency: Boolean = true) {
+        if (survey.active) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val s = store.load(id) ?: return@launch
+            val plan = s.meta.plan?.let { p -> store.loadPlanBitmap(id)?.let { it to p } }
+            launch(Dispatchers.Main) {
+                barometer.resetBaseline()
+                _livePlan.value = plan
+                survey.resume(s, System.currentTimeMillis())
+                if (latency) speedTester.startLatency()
+                openSaved.value = null
+                _resumeTick.value++
+                publishSurvey()
+            }
+        }
+    }
+    /** Cambia a ogni ripresa: la schermata del rilievo la usa per aprirsi e chiedere dove sei. */
+    private val _resumeTick = MutableStateFlow(0)
+    val resumeTick: StateFlow<Int> = _resumeTick
+
+    fun markApHere(bssid: String, ssid: String) {
+        survey.markAp(System.currentTimeMillis(), bssid, ssid)
+        publishSurvey()
+    }
+
+    fun setMarks(id: String, marks: List<PosMark>) {
+        viewModelScope.launch(Dispatchers.IO) { store.setMarks(id, marks); _storeTick.value++ }
+    }
+
+    fun setPlan(id: String, bitmap: android.graphics.Bitmap?, info: PlanInfo?) {
+        viewModelScope.launch(Dispatchers.IO) { store.setPlan(id, bitmap, info); _saved.value = store.list(); _storeTick.value++ }
+    }
+    /** Cambia quando i dati di un rilievo salvato cambiano (AP segnati, pianta): il dettaglio si ricarica. */
+    private val _storeTick = MutableStateFlow(0)
+    val storeTick: StateFlow<Int> = _storeTick
+    init { refreshSaved() }
 
     val monitor = WifiMonitor(
         context = app,
@@ -53,23 +137,39 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
         onLink = { recorder.link(it); survey.onLink(it); publish(); publishSurvey() },
         onScan = { t, fresh, aps -> recorder.scan(t, fresh, aps); survey.onScan(t, fresh, aps); publish(); publishSurvey() },
         onEvent = { t, text -> recorder.event(t, text) },
+        onRtt = { list -> survey.onRtt(list) },
     )
 
-    fun startSensors() { if (!stepsRunning) { steps.start(); stepsRunning = true } }
-    fun stopSensors() { if (stepsRunning) { steps.stop(); stepsRunning = false } }
+    fun startSensors() { if (!stepsRunning) { steps.start(); barometer.start(); stepsRunning = true } }
+    fun stopSensors() { if (stepsRunning) { steps.stop(); barometer.stop(); stepsRunning = false } }
 
     /** Chiamato dal thread GL a ogni fotogramma AR. */
     fun onArPose(p: ArPose) {
         viewModelScope.launch(Dispatchers.Main) {
-            engine.onArPose(p.t, p.x, p.z, p.forwardYaw, p.tracking, steps.yaw)
+            engine.onArPose(p.t, p.x, p.z, p.forwardYaw, p.tracking, steps.yaw, p.features)
             if (_survey.value.arFailure != p.reason) _survey.value = _survey.value.copy(arFailure = p.reason)
         }
+    }
+
+    fun onArInterrupted() {
+        viewModelScope.launch(Dispatchers.Main) { engine.onArInterrupted() }
     }
 
     fun setArMessage(msg: String?) { _survey.value = _survey.value.copy(arMessage = msg) }
 
     fun toggleSurvey() {
-        if (survey.active) survey.stop() else survey.start(System.currentTimeMillis())
+        if (survey.active) {
+            survey.stop()
+            speedTester.stopLatency()
+            // salvataggio subito, con un nome automatico: poi si può rinominare
+            runCatching { store.save(survey) }.onSuccess { id ->
+                _saved.value = store.list()
+                _justSaved.value = _saved.value.firstOrNull { it.id == id }
+            }
+        } else {
+            barometer.resetBaseline()
+            survey.start(System.currentTimeMillis())
+        }
         publishSurvey()
     }
 
@@ -79,11 +179,6 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
         correctionCount++
         engine.correctTo(System.currentTimeMillis(), x, y)
         publishSurvey()
-    }
-
-    fun shareSurvey(): Intent? {
-        if (!_survey.value.hasData) return null
-        return share(survey.export(getApplication()))
     }
 
     fun toggleRecording() {
@@ -124,6 +219,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
             startedAt = survey.startedAt,
             linkSamples = survey.link.size,
             scanSamples = survey.scan.size,
+            apCount = survey.scan.mapTo(HashSet()) { it.bssid }.size,
             version = _survey.value.version + 1,
             hasData = survey.startedAt > 0,
         )
@@ -141,6 +237,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        speedTester.stopLatency()
         monitor.stop()
         recorder.stop()
         stopSensors()
