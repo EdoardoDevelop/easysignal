@@ -11,6 +11,9 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.Image
@@ -50,59 +53,99 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val VNavy = Color(0xFF0B1726)
-private val VSurface = Color(0xFF12233A)
-private val VInk = Color(0xFFE8EEF5)
-private val VMuted = Color(0xFF8FA3B8)
-private val VAccent = Color(0xFF34D399)
-private val VCyan = Color(0xFF22D3EE)
-private val VRed = Color(0xFFEF4444)
-
 /** Scheda "Salvati": elenco dei rilievi oppure il dettaglio di uno. */
 @Composable
-fun SavedScreen(vm: MeasureViewModel) {
+fun SavedScreen(vm: MeasureViewModel, onNew: () -> Unit) {
     val openId by vm.openSaved.collectAsStateWithLifecycle()
     val list by vm.saved.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshSaved() }
     val id = openId
-    if (id == null) SavedList(list, onOpen = { vm.openSaved.value = it }, vm = vm)
+    if (id == null) SavedList(list, onOpen = { vm.openSaved.value = it }, onNew = onNew, vm = vm)
     else SavedDetail(vm, id, onBack = { vm.openSaved.value = null })
 }
 
 @Composable
-private fun SavedList(list: List<SavedMeta>, onOpen: (String) -> Unit, vm: MeasureViewModel) {
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Text("Rilievi salvati", color = VInk, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) }
+private fun SavedList(list: List<SavedMeta>, onOpen: (String) -> Unit, onNew: () -> Unit, vm: MeasureViewModel) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Salvati", color = Neu.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("Archivio rilievi e mappe di calore", color = Neu.Muted, fontSize = 13.sp)
+                }
+                NeuIconButton(Ico.Plus, "Nuovo rilievo", onNew, tint = Neu.Accent)
+            }
+        }
         if (list.isEmpty()) item {
             Text("Nessun rilievo ancora. Avvia un rilievo nella scheda Rilievo: quando premi Ferma viene salvato qui.",
-                color = VMuted, fontSize = 14.sp)
+                color = Neu.Muted, fontSize = 14.sp)
         }
         items(list, key = { it.id }) { m ->
             var menu by remember { mutableStateOf(false) }
             var rename by remember { mutableStateOf(false) }
             var delete by remember { mutableStateOf(false) }
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(VSurface).clickable { onOpen(m.id) }.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().neuRaised().clip(Neu.Card).clickable { onOpen(m.id) }.padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Thumbnail(vm, m)
                 Column(Modifier.weight(1f)) {
-                    Text(m.name, color = VInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(dateOf(m.startedAt) + " · " + durationOf(m.durationMs) + " · %.1f m".format(m.distanceM), color = VMuted, fontSize = 12.5.sp)
-                    Text("${m.apCount} AP · ${m.linkCount} misure" + (m.avgRssi?.let { " · media $it dBm" } ?: ""),
-                        color = m.avgRssi?.let { rssiColor(it) } ?: VMuted, fontSize = 12.5.sp)
+                    Text(m.name, color = Neu.Ink, fontSize = 15.sp, lineHeight = 19.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(dateOf(m.startedAt) + " · " + durationOf(m.durationMs), color = Neu.Muted, fontSize = 12.sp, lineHeight = 17.sp, letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    MonoText("%.0f m · ${m.linkCount} mis. · ${m.apCount} AP".format(m.distanceM), size = 11)
                 }
+                m.avgRssi?.let { RingGauge(it) }
                 Box {
-                    TextButton(onClick = { menu = true }) { Text("⋮", color = VMuted, fontSize = 20.sp) }
+                    IconButton(onClick = { menu = true }) { Icon(Ico.More, "Altre azioni", tint = Neu.Muted) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Rinomina") }, onClick = { menu = false; rename = true })
-                        DropdownMenuItem(text = { Text("Elimina", color = VRed) }, onClick = { menu = false; delete = true })
+                        DropdownMenuItem(text = { Text("Elimina", color = Neu.Bad) }, onClick = { menu = false; delete = true })
                     }
                 }
             }
             if (rename) RenameDialog(m.name, onDone = { vm.renameSaved(m.id, it); rename = false }, onCancel = { rename = false })
             if (delete) DeleteDialog(m.name, onYes = { vm.deleteSaved(m.id); delete = false }, onNo = { delete = false })
         }
-        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+/** Miniatura: i punti misurati con i colori del segnale. Letta una volta sola per rilievo. */
+private val thumbs = java.util.concurrent.ConcurrentHashMap<String, List<Triple<Float, Float, Int>>>()
+
+@Composable
+private fun Thumbnail(vm: MeasureViewModel, m: SavedMeta) {
+    val key = "${m.id}/${m.linkCount}/${m.distanceM}"      // cambia se il rilievo viene ripreso
+    val pts by produceState(thumbs[key] ?: emptyList(), key) {
+        if (!thumbs.containsKey(key)) value = withContext(Dispatchers.IO) {
+            val s = runCatching { vm.store.load(m.id) }.getOrNull()
+            val l = s?.link.orEmpty()
+            val step = (l.size / 150).coerceAtLeast(1)
+            l.filterIndexed { i, _ -> i % step == 0 }.map { Triple(it.x, it.y, heatColor(it.rssi.toFloat())) }.also { thumbs[key] = it }
+        }
+    }
+    Canvas(Modifier.size(56.dp).neuInset(RoundedCornerShape(12.dp), 2.dp).padding(9.dp)) {
+        if (pts.isEmpty()) return@Canvas
+        val x0 = pts.minOf { it.first }; val x1 = pts.maxOf { it.first }
+        val y0 = pts.minOf { it.second }; val y1 = pts.maxOf { it.second }
+        val k = size.width / maxOf(x1 - x0, y1 - y0, 1f)
+        for ((x, y, c) in pts) drawCircle(Color(c), 3.dp.toPx(), Offset(size.width / 2 + (x - (x0 + x1) / 2) * k, size.height / 2 + (y - (y0 + y1) / 2) * k))
+    }
+}
+
+/** Segnale medio: anello riempito da −90 a −30 dBm. */
+@Composable
+private fun RingGauge(rssi: Int) {
+    val col = rssiColor(rssi)
+    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize().padding(3.dp)) {
+            val st = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
+            drawArc(Neu.Outline, 0f, 360f, false, style = st)
+            drawArc(col, -90f, 360f * ((rssi + 90) / 60f).coerceIn(0.02f, 1f), false, style = st)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("$rssi", color = col, fontSize = 13.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold)
+            Text("dBm", color = Neu.Muted, fontSize = 9.sp, lineHeight = 10.sp)
+        }
     }
 }
 
@@ -124,7 +167,7 @@ private fun DeleteDialog(name: String, onYes: () -> Unit, onNo: () -> Unit) {
         onDismissRequest = onNo,
         title = { Text("Eliminare il rilievo?") },
         text = { Text("\"$name\" verrà cancellato dal telefono. Non si può annullare.") },
-        confirmButton = { TextButton(onClick = onYes) { Text("Elimina", color = VRed) } },
+        confirmButton = { TextButton(onClick = onYes) { Text("Elimina", color = Neu.Bad) } },
         dismissButton = { TextButton(onClick = onNo) { Text("Annulla") } },
     )
 }
@@ -149,36 +192,35 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
     var delete by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var source by remember(id) { mutableStateOf<HeatSource>(HeatSource.Connected) }
-    var showWalls by rememberSaveable(id) { mutableStateOf(true) }
+    var showRooms by rememberSaveable(id) { mutableStateOf(true) }
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("←", color = VInk, fontSize = 20.sp) }
-            Text(meta?.name ?: "…", color = VInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            TextButton(onClick = { vm.resumeSurvey(id) }, enabled = !info.active) { Text("Riprendi") }
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NeuIconButton(Ico.Back, "Indietro", onBack)
+            Text(meta?.name ?: "…", color = Neu.Ink, fontSize = 16.sp, lineHeight = 20.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            LiquidButton(onClick = { vm.resumeSurvey(id) }, enabled = !info.active) { Text("Riprendi", maxLines = 1) }
             Box {
-                TextButton(onClick = { menu = true }) { Text("⋮", color = VMuted, fontSize = 20.sp) }
+                NeuIconButton(Ico.More, "Altre azioni", { menu = true })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Rinomina") }, onClick = { menu = false; rename = true })
-                    if (survey?.walls?.isNotEmpty() == true)
-                        DropdownMenuItem(text = { Text("Elimina bozza della pianta") }, onClick = { menu = false; vm.removeWalls(id) })
-                    DropdownMenuItem(text = { Text("Elimina", color = VRed) }, onClick = { menu = false; delete = true })
+                    if (survey?.rooms?.isEmpty == false)
+                        DropdownMenuItem(text = { Text("Elimina scansione degli ambienti") }, onClick = { menu = false; vm.removeRooms(id) })
+                    DropdownMenuItem(text = { Text("Elimina", color = Neu.Bad) }, onClick = { menu = false; delete = true })
                 }
             }
         }
         val s = survey
-        if (s == null) { Text("Caricamento…", color = VMuted); return@Column }
-        // i muri della bozza si possono nascondere: spariscono anche da PDF e JPG
-        val shown = (meta?.let { s.copy(meta = it.copy(plan = s.meta.plan)) } ?: s).let { if (showWalls) it else it.copy(walls = emptyList()) }
-        Text(Exporter.subtitle(shown), color = VMuted, fontSize = 12.5.sp, modifier = Modifier.padding(horizontal = 8.dp))
+        if (s == null) { Text("Caricamento…", color = Neu.Muted); return@Column }
+        // la scansione degli ambienti si può nascondere: sparisce anche da PDF e JPG
+        val shown = (meta?.let { s.copy(meta = it.copy(plan = s.meta.plan)) } ?: s).let { if (showRooms) it else it.copy(rooms = RoomCells()) }
+        Text(Exporter.subtitle(shown), color = Neu.Muted, fontSize = 12.5.sp, lineHeight = 17.sp, letterSpacing = 0.sp)
 
         // esportazione
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Esporta", color = VMuted, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
-            for (kind in listOf("CSV", "PDF", "JPG")) OutlinedButton(enabled = busy == null, onClick = {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (kind in listOf("CSV", "PDF", "JPG")) NeuButton(enabled = busy == null, modifier = Modifier.weight(1f), onClick = {
                 busy = kind; error = null
                 scope.launch {
                     val f: File? = withContext(Dispatchers.Default) {
@@ -189,18 +231,17 @@ private fun SavedDetail(vm: MeasureViewModel, id: String, onBack: () -> Unit) {
                     busy = null
                     f?.let { ctx.startActivity(vm.exporter.shareIntent(it)) }
                 }
-            }) { Text(if (busy == kind) "…" else kind) }
+            }) {
+                Icon(when (kind) { "CSV" -> Ico.Download; "PDF" -> Ico.Doc; else -> Ico.Picture }, "Esporta", Modifier.size(18.dp), tint = Neu.Accent)
+                Text(if (busy == kind) "…" else kind)
+            }
         }
-        error?.let { Text(it, color = VRed, fontSize = 12.sp) }
+        error?.let { Text(it, color = Neu.Bad, fontSize = 12.sp) }
 
-        TabRow(selectedTabIndex = section, containerColor = VNavy, contentColor = VAccent) {
-            Tab(selected = section == 0, onClick = { section = 0 }, text = { Text("Mappa") })
-            Tab(selected = section == 1, onClick = { section = 1 }, text = { Text("Reti Wi-Fi") })
-            Tab(selected = section == 2, onClick = { section = 2 }, text = { Text("Canali") })
-        }
+        NeuTabs(listOf("Mappa", "Reti Wi-Fi", "Canali"), section, { section = it })
         when (section) {
             0 -> MapSection(vm, shown, plan, source, onSource = { source = it },
-                hasWalls = s.walls.isNotEmpty(), wallsVisible = showWalls, onWalls = { showWalls = !showWalls })
+                hasRooms = !s.rooms.isEmpty, roomsVisible = showRooms, onRooms = { showRooms = !showRooms })
             1 -> NetworksSection(shown)
             else -> ChannelsSection(shown)
         }
@@ -216,7 +257,7 @@ private enum class MapMode { VIEW, MARK, PLAN }
 @Composable
 private fun ColumnScope.MapSection(
     vm: MeasureViewModel, s: SavedSurvey, savedPlan: Pair<Bitmap, PlanInfo>?, source: HeatSource, onSource: (HeatSource) -> Unit,
-    hasWalls: Boolean = false, wallsVisible: Boolean = true, onWalls: () -> Unit = {},
+    hasRooms: Boolean = false, roomsVisible: Boolean = true, onRooms: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val aps = remember(s) { WifiAnalysis.aps(s) }
@@ -260,13 +301,14 @@ private fun ColumnScope.MapSection(
     }
 
     if (mode == MapMode.VIEW) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = showHeat, onClick = { showHeat = !showHeat }, label = { Text("Calore") })
-            FilterChip(selected = showAps, onClick = { showAps = !showAps }, label = { Text("AP") })
-            if (hasWalls) FilterChip(selected = wallsVisible, onClick = onWalls, label = { Text("Muri") })
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            NeuChip(selected = showHeat, onClick = { showHeat = !showHeat }, label = { Text("Calore") })
+            NeuChip(selected = showAps, onClick = { showAps = !showAps }, label = { Text("AP") })
+            if (hasRooms) NeuChip(selected = roomsVisible, onClick = onRooms, label = { Text("Ambienti") })
             Box(Modifier.weight(1f)) {
-                OutlinedButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(Exporter.sourceLabel(s, source), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                NeuButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text(Exporter.sourceLabel(s, source), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Icon(Ico.Down, null, Modifier.size(16.dp))
                 }
                 DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
                     for ((src, label) in sources) DropdownMenuItem(text = { Text(label) }, onClick = { onSource(src); pick = false })
@@ -278,19 +320,24 @@ private fun ColumnScope.MapSection(
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { mode = MapMode.MARK }) { Text("📍 Segna AP", fontSize = 13.sp) }
-            OutlinedButton(onClick = {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NeuButton(onClick = { mode = MapMode.MARK }, modifier = Modifier.weight(1f)) {
+                Icon(Ico.Pin, null, Modifier.size(18.dp), tint = Neu.Accent); Text("Segna AP", fontSize = 13.sp, maxLines = 1)
+            }
+            NeuButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp), onClick = {
                 if (savedPlan != null) { editPlan = savedPlan; mode = MapMode.PLAN }
                 else picker.launch(arrayOf("image/*", "application/pdf"))
-            }) { Text(if (savedPlan != null) "Pianta: allinea" else "Aggiungi pianta", fontSize = 13.sp) }
+            }) {
+                Icon(Ico.Layers, null, Modifier.size(18.dp), tint = Neu.Accent)
+                Text(if (savedPlan != null) "Allinea pianta" else "Aggiungi pianta", fontSize = 13.sp, maxLines = 1)
+            }
         }
     } else if (mode == MapMode.MARK) {
         Note("Tocca sulla mappa il punto dove si trova l'AP, poi scegli quale. Gli AP segnati restano nel rilievo e finiscono in PDF e JPG.")
     } else {
         Note("Sposta la pianta con un dito, ingrandisci e ruota con due dita finché muri e percorso coincidono.")
     }
-    planError?.let { Text(it, color = VRed, fontSize = 12.sp) }
+    planError?.let { Text(it, color = Neu.Bad, fontSize = 12.sp) }
 
     // ---- mappa
     var zoom by remember(s.meta.id) { mutableFloatStateOf(1f) }
@@ -312,7 +359,7 @@ private fun ColumnScope.MapSection(
         return Offset(m.x, m.y)
     }
     Box(
-        Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(VNavy).clipToBounds()
+        Modifier.weight(1f).fillMaxWidth().neuInset(Neu.Btn).clip(Neu.Btn).background(Color(ReportRenderer.BG)).clipToBounds()
             .onSizeChanged { box = it }
             .pointerInput(s, mode) {
                 when (mode) {
@@ -337,7 +384,7 @@ private fun ColumnScope.MapSection(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (r == null) Text("Disegno la mappa…", color = VMuted)
+        if (r == null) Text("Disegno la mappa…", color = Neu.Muted)
         else Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }) {
             Image(r.bitmap.asImageBitmap(), contentDescription = "Mappa del rilievo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             val ep = editPlan
@@ -361,24 +408,24 @@ private fun ColumnScope.MapSection(
         MapMode.MARK -> {
             if (s.marks.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 for (mk in s.marks) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("📍 ${mk.ssid.ifBlank { mk.bssid }}", color = VCyan, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { vm.setMarks(s.meta.id, s.marks - mk) }) { Text("Rimuovi", color = VRed, fontSize = 12.sp) }
+                    Text(mk.ssid.ifBlank { mk.bssid }, color = Neu.Accent, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { vm.setMarks(s.meta.id, s.marks - mk) }) { Text("Rimuovi", color = Neu.Bad, fontSize = 12.sp) }
                 }
             }
-            Button(onClick = { mode = MapMode.VIEW }, modifier = Modifier.fillMaxWidth()) { Text("Fine") }
+            LiquidButton(onClick = { mode = MapMode.VIEW }, modifier = Modifier.fillMaxWidth()) { Text("Fine") }
         }
         MapMode.PLAN -> {
             val ep = editPlan
             if (ep != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Trasparenza", color = VMuted, fontSize = 12.sp)
+                Text("Trasparenza", color = Neu.Muted, fontSize = 12.sp)
                 Slider(ep.second.alpha, { editPlan = ep.first to ep.second.copy(alpha = it) }, valueRange = 0.15f..1f, modifier = Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { editPlan = null; mode = MapMode.VIEW }) { Text("Annulla") }
-                if (savedPlan != null) OutlinedButton(onClick = { vm.setPlan(s.meta.id, null, null); editPlan = null; mode = MapMode.VIEW }) {
-                    Text("Rimuovi", color = VRed)
+                NeuButton(onClick = { editPlan = null; mode = MapMode.VIEW }) { Text("Annulla") }
+                if (savedPlan != null) NeuButton(onClick = { vm.setPlan(s.meta.id, null, null); editPlan = null; mode = MapMode.VIEW }) {
+                    Text("Rimuovi", color = Neu.Bad)
                 }
-                Button(onClick = {
+                LiquidButton(onClick = {
                     editPlan?.let { (b, p) -> vm.setPlan(s.meta.id, if (b === savedPlan?.first) null else b, p.copy(file = "${s.meta.id}_pianta.png")) }
                     editPlan = null; mode = MapMode.VIEW
                 }, modifier = Modifier.weight(1f)) { Text("Fine") }
@@ -388,17 +435,17 @@ private fun ColumnScope.MapSection(
             if (showHeat) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val labels = source.scale.labels()
-                    Text(labels.first(), color = VMuted, fontSize = 11.sp)
+                    Text(labels.first(), color = Neu.Muted, fontSize = 11.sp)
                     Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(
                         androidx.compose.ui.graphics.Brush.horizontalGradient(HEAT_COLORS.map { Color(it) })))
-                    Text("${labels.last()} ${source.scale.unit}", color = VMuted, fontSize = 11.sp)
+                    Text("${labels.last()} ${source.scale.unit}", color = Neu.Muted, fontSize = 11.sp)
                 }
             }
             val values = sourceValues(s, source).map { it.third }
             if (source.scale == HeatScale.SIGNAL) QualityBar(WifiAnalysis.quality(values.map { it.toInt() }))
             else WifiAnalysis.stat(values)?.let {
-                Text("min %.0f · mediana %.0f · max %.0f %s · %d misure".format(it.min, it.median, it.max, source.scale.unit, it.n), color = VMuted, fontSize = 12.sp)
-            } ?: Text("Nessuna misura per questa sorgente.", color = VMuted, fontSize = 12.sp)
+                Text("min %.0f · mediana %.0f · max %.0f %s · %d misure".format(it.min, it.median, it.max, source.scale.unit, it.n), color = Neu.Muted, fontSize = 12.sp)
+            } ?: Text("Nessuna misura per questa sorgente.", color = Neu.Muted, fontSize = 12.sp)
         }
     }
     Spacer(Modifier.height(4.dp))
@@ -411,7 +458,7 @@ private fun ColumnScope.MapSection(
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(aps, key = { it.bssid }) { a ->
                         Text("${if (a.connected) "● " else ""}${a.ssid} · ${a.band} ch ${a.channel} · max ${a.rssiMax}",
-                            color = VInk, fontSize = 14.sp,
+                            color = Neu.Ink, fontSize = 14.sp,
                             modifier = Modifier.fillMaxWidth().clickable {
                                 vm.setMarks(s.meta.id, s.marks + PosMark(System.currentTimeMillis(), x, y, a.bssid, a.ssid)); pendingMark = null
                             }.padding(vertical = 10.dp))
@@ -425,8 +472,8 @@ private fun ColumnScope.MapSection(
 
 @Composable
 private fun QualityBar(q: Quality) {
-    if (q.total == 0) { Text("Nessuna misura per questa sorgente.", color = VMuted, fontSize = 12.sp); return }
-    val cols = listOf(Color(0xFF22D3EE), Color(0xFF34D399), Color(0xFFFACC15), Color(0xFFEF4444))
+    if (q.total == 0) { Text("Nessuna misura per questa sorgente.", color = Neu.Muted, fontSize = 12.sp); return }
+    val cols = listOf(Neu.Accent, Neu.Ok, Color(0xFF8A5A06), Neu.Bad)
     val vals = listOf(q.excellent, q.good, q.fair, q.poor)
     Row(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))) {
         vals.forEachIndexed { i, v -> if (v > 0f) Box(Modifier.weight(v).fillMaxHeight().background(cols[i])) }
@@ -447,23 +494,23 @@ private fun ColumnScope.NetworksSection(s: SavedSurvey) {
     var kind by rememberSaveable { mutableIntStateOf(1) }
     var band by rememberSaveable { mutableStateOf("Tutte") }
     var bySsid by rememberSaveable { mutableStateOf(true) }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(selected = kind == 0, onClick = { kind = 0 }, label = { Text("Rete connessa (${links.size})") })
-        FilterChip(selected = kind == 1, onClick = { kind = 1 }, label = { Text("Scansione ambiente (${aps.size})") })
-        if (s.rtt.isNotEmpty()) FilterChip(selected = kind == 2, onClick = { kind = 2 }, label = { Text("RTT") })
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        NeuChip(selected = kind == 0, onClick = { kind = 0 }, label = { Text("Rete connessa (${links.size})") })
+        NeuChip(selected = kind == 1, onClick = { kind = 1 }, label = { Text("Scansione ambiente (${aps.size})") })
+        if (s.rtt.isNotEmpty()) NeuChip(selected = kind == 2, onClick = { kind = 2 }, label = { Text("RTT") })
     }
-    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(Modifier.weight(1f).wideList(), contentPadding = LIST_PAD, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         when (kind) {
             0 -> {
                 item {
                     Note("Misura continua della rete a cui era connesso il telefono: il segnale si aggiorna ogni ~2,5 s, " +
                         "per questo è la base della mappa di calore. Passaggi tra AP (roaming): ${WifiAnalysis.roamingCount(s)}.")
                 }
-                if (links.isEmpty()) item { Text("Il telefono non era connesso durante il rilievo.", color = VMuted) }
+                if (links.isEmpty()) item { Text("Il telefono non era connesso durante il rilievo.", color = Neu.Muted) }
                 items(links, key = { it.bssid }) { l ->
-                    Box(Modifier.fillMaxWidth().background(VSurface, RoundedCornerShape(14.dp)).padding(12.dp)) {
+                    Box(Modifier.fillMaxWidth().neuRaised(d = 4.dp).padding(14.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(l.ssid, color = VInk, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(l.ssid, color = Neu.Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                             Mono(l.bssid)
                             Field("Banda / canale", "${l.band} · canale ${l.channel} · ${l.freq} MHz")
                             Field("Segnale min / media / max", "${l.rssiMin} / ${l.rssiAvg} / ${l.rssiMax} dBm", rssiColor(l.rssiAvg))
@@ -480,12 +527,12 @@ private fun ColumnScope.NetworksSection(s: SavedSurvey) {
                         "Larghezza, standard e sicurezza come li annuncia l'AP.")
                 }
                 item {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         for (b in listOf("Tutte", "2,4 GHz", "5 GHz", "6 GHz")) {
                             val n = if (b == "Tutte") aps.size else aps.count { it.band == b }
-                            if (b == "Tutte" || n > 0) FilterChip(selected = band == b, onClick = { band = b }, label = { Text("$b ($n)") })
+                            if (b == "Tutte" || n > 0) NeuChip(selected = band == b, onClick = { band = b }, label = { Text("$b ($n)") })
                         }
-                        FilterChip(selected = bySsid, onClick = { bySsid = !bySsid }, label = { Text("Per rete") })
+                        NeuChip(selected = bySsid, onClick = { bySsid = !bySsid }, label = { Text("Per rete") })
                     }
                 }
                 val shown = aps.filter { band == "Tutte" || it.band == band }
@@ -493,7 +540,7 @@ private fun ColumnScope.NetworksSection(s: SavedSurvey) {
                     val groups = shown.groupBy { it.ssid }.entries.sortedByDescending { e -> e.value.maxOf { it.rssiMax } }
                     for ((ssid, list) in groups) {
                         item(key = "h_$ssid") {
-                            Text("$ssid · ${list.size} AP", color = VCyan, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                            Text("$ssid · ${list.size} AP", color = Neu.Accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
                                 modifier = Modifier.padding(top = 6.dp))
                         }
                         items(list, key = { it.bssid }) { ApCard(it) }
@@ -503,7 +550,7 @@ private fun ColumnScope.NetworksSection(s: SavedSurvey) {
             else -> {
                 item { Note("Distanze misurate con Wi-Fi RTT dagli AP compatibili.") }
                 items(s.rtt.groupBy { it.bssid }.entries.toList(), key = { it.key }) { (b, l) ->
-                    Box(Modifier.fillMaxWidth().background(VSurface, RoundedCornerShape(14.dp)).padding(12.dp)) {
+                    Box(Modifier.fillMaxWidth().neuRaised(d = 4.dp).padding(14.dp)) {
                         Column {
                             Mono(b)
                             Field("Distanza", "%.1f – %.1f m".format(l.minOf { it.distanceM }, l.maxOf { it.distanceM }))
@@ -521,28 +568,32 @@ private fun ColumnScope.NetworksSection(s: SavedSurvey) {
 private fun ApCard(a: ApSummary) {
     var open by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(VSurface).clickable { open = !open }.padding(12.dp),
+        Modifier.fillMaxWidth().neuRaised(d = 4.dp).clip(Neu.Card).clickable { open = !open }.padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text((if (a.connected) "● " else "") + a.ssid, color = if (a.connected) VAccent else VInk,
+                Text((if (a.connected) "● " else "") + a.ssid, color = if (a.connected) Neu.Ok else Neu.Ink,
                     fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${a.band} · ch ${a.channel} · ${a.widthMhz} MHz" + (if (a.standard.isNotEmpty()) " · ${a.standard}" else ""),
-                    color = VMuted, fontSize = 12.sp)
+                    color = Neu.Muted, fontSize = 12.sp)
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text("${a.rssiMax}", color = rssiColor(a.rssiMax), fontSize = 18.sp, fontFamily = FontFamily.Monospace)
-                Text("max dBm", color = VMuted, fontSize = 10.sp)
+                Text("max dBm", color = Neu.Muted, fontSize = 11.sp)
             }
+        }
+        // barra del segnale da −90 a −30 dBm
+        Box(Modifier.padding(top = 4.dp).fillMaxWidth().height(8.dp).neuInset(RoundedCornerShape(4.dp), 1.dp)) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(((a.rssiMax + 90) / 60f).coerceIn(0.02f, 1f)).background(rssiColor(a.rssiMax), RoundedCornerShape(4.dp)))
         }
         if (open) {
             Mono(a.bssid)
-            Field("Sicurezza", a.security.ifEmpty { "–" }, if ("WEP" in a.security || a.security == "Aperta") VRed else VInk)
+            Field("Sicurezza", a.security.ifEmpty { "–" }, if ("WEP" in a.security || a.security == "Aperta") Neu.Bad else Neu.Ink)
             Field("Frequenza", "${a.freq} MHz" + if (a.centerMhz != a.freq) " (centro ${a.centerMhz} MHz)" else "")
             Field("Segnale min / media / max", "${a.rssiMin} / ${a.rssiAvg} / ${a.rssiMax} dBm")
             Field("Rilevazioni", "${a.count}")
-            if (a.connected) Field("Stato", "il telefono era connesso a questo AP", VAccent)
+            if (a.connected) Field("Stato", "il telefono era connesso a questo AP", Neu.Ok)
         }
     }
 }
@@ -557,19 +608,19 @@ private fun ColumnScope.ChannelsSection(s: SavedSurvey) {
         value = withContext(Dispatchers.Default) { bands.map { it to ReportRenderer.channels(aps, it, 1440) } }
     }
     val advice = remember(aps) { WifiAnalysis.advice(aps).associateBy { it.band } }
-    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (aps.isEmpty()) item { Text("Nessuna scansione nel rilievo.", color = VMuted) }
+    LazyColumn(Modifier.weight(1f).wideList(), contentPadding = LIST_PAD, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (aps.isEmpty()) item { Text("Nessuna scansione nel rilievo.", color = Neu.Muted) }
         items(charts, key = { it.first }) { (band, bmp) ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Image(bmp.asImageBitmap(), contentDescription = "Canali $band", contentScale = ContentScale.FillWidth,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)))
                 advice[band]?.let { Note(it.text) }
                 val byCh = aps.filter { it.band == band }.groupBy { it.channel }.toSortedMap()
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for ((ch, l) in byCh) Box(Modifier.background(VSurface, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for ((ch, l) in byCh) Box(Modifier.neuInset(RoundedCornerShape(10.dp), 2.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("ch $ch", color = VInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${l.size} AP", color = VMuted, fontSize = 11.sp)
+                            Text("ch $ch", color = Neu.Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${l.size} AP", color = Neu.Muted, fontSize = 11.sp)
                             Text("${l.maxOf { it.rssiMax }} dBm", color = rssiColor(l.maxOf { it.rssiMax }), fontSize = 11.sp)
                         }
                     }
@@ -582,18 +633,27 @@ private fun ColumnScope.ChannelsSection(s: SavedSurvey) {
 
 // ---------------------------------------------------------------- piccoli pezzi
 
+private val LIST_PAD = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp)
+
+/** Allarga la lista fino ai bordi dello schermo: il margine lo mette [LIST_PAD], così le ombre non si tagliano. */
+private fun Modifier.wideList() = layout { m, c ->
+    val e = 16.dp.roundToPx()
+    val p = m.measure(c.copy(minWidth = c.maxWidth + 2 * e, maxWidth = c.maxWidth + 2 * e))
+    layout(c.maxWidth, p.height) { p.place(-e, 0) }
+}
+
 @Composable private fun Note(t: String) =
-    Text(t, color = VMuted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().background(Color(0xFF0F1E33), RoundedCornerShape(10.dp)).padding(10.dp))
+    Text(t, color = Neu.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.fillMaxWidth().neuInset(RoundedCornerShape(12.dp), 2.dp).padding(12.dp))
 
-@Composable private fun Mono(t: String) = Text(t, color = VMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+@Composable private fun Mono(t: String) = Text(t, color = Neu.Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
 
-@Composable private fun Field(label: String, value: String, color: Color = VInk) {
+@Composable private fun Field(label: String, value: String, color: Color = Neu.Ink) {
     Row(Modifier.fillMaxWidth()) {
-        Text(label, color = VMuted, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+        Text(label, color = Neu.Muted, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
         Text(value, color = color, fontSize = 12.5.sp)
     }
 }
 
-private fun dateOf(t: Long) = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.ITALIAN).format(Date(t))
+private fun dateOf(t: Long) = SimpleDateFormat("d MMM yy, HH:mm", Locale.ITALIAN).format(Date(t))
 private fun durationOf(ms: Long) = "${ms / 60000} min ${ms / 1000 % 60} s"
 

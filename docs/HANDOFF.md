@@ -1,6 +1,6 @@
 # Passaggio di consegne — EasySignal
 
-Aggiornato al **20 dicembre 2026**. Regole di lavoro, comandi e architettura: [CLAUDE.md](../CLAUDE.md).
+Aggiornato al **21 dicembre 2026**. Regole di lavoro, comandi e architettura: [CLAUDE.md](../CLAUDE.md).
 
 ## Perché esiste
 
@@ -51,6 +51,13 @@ Su `main` (PR #1 unita): prototipo di misura, posizione AR + passi, mappa di cal
 - **Pianta opzionale**: immagine o PDF, allineata con le dita (sposta, ingrandisci, ruota) e trasparenza;
   salvata come `<id>_pianta.png` + posizione nel `.json`; sotto la mappa in app, PDF e JPG e sulla mappa dal vivo se si riprende.
 - **Release**: firma letta da `keystore.properties` fuori dal repository (vedi `android/app/build.gradle.kts`).
+
+### Versione 0.2.7 (21/12, branch `feat/ambienti-nuovo-aspetto`, pre-release su GitHub)
+- **Scansione degli ambienti** al posto della bozza dei muri della 0.2.6 (i muri bianchi non vengono visti e i mobili
+  sembravano muri): pavimento e ostacoli su celle da 10 cm. Da provare con un giro vero: scansione, archivio, esportazioni.
+- **Nuovo aspetto** neumorfico chiaro dal progetto Stitch, con barra di navigazione in basso. Guardate sul telefono: Misura,
+  Rilievo, Nuovo rilievo, Salvati, dettaglio (Mappa, Reti, Canali). Da guardare: PDF/JPG esportati, Segna AP, allineamento pianta.
+- L'utente non vuole il report scritto con l'IA.
 
 ### Correzioni dopo le prove sul campo (20/12 sera, versioni 0.2.1–0.2.5, branch `fix/precisione-ar-torcia`)
 - Il controllo anti-salto della 0.2.0 (punti < 25, movimento incoerente con i passi) staccava l'AR di continuo e lo

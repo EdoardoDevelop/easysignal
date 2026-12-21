@@ -39,9 +39,10 @@ adb shell run-as app.easysignal ls files/rilievi            # archivio dei rilie
 senza toccare il telefono, la versione di debug accetta comandi via intent (vedi `MainActivity.debugIntent`):
 
 ```bash
-adb shell am start -S -n app.easysignal/.MainActivity --es apri <id> --ei sezione 0|1|2 --es esporta csv|pdf|jpg
+adb shell am start -S -n app.easysignal/.MainActivity --es apri <id>|ultimo --ei sezione 0|1|2 --es esporta csv|pdf|jpg
 adb shell am start -f 0x20000000 -n app.easysignal/.MainActivity --es rilievo avvia|ap|velocita|ferma
 adb shell am start -f 0x20000000 -n app.easysignal/.MainActivity --es rilievo riprendi --es id <id>
+adb shell am start -f 0x20000000 -n app.easysignal/.MainActivity --ei scheda 0|1|2|3   # 3 = finestra Nuovo rilievo
 adb shell am start -S -n app.easysignal/.MainActivity --es pianta_prova <id>     # pianta disegnata di prova
 adb exec-out screencap -p > schermo.png
 ```
@@ -57,6 +58,8 @@ Se Gradle resta fermo per minuti senza output: `./gradlew --stop` e ricompila.
 core/          Rust: modello dati, heatmap.rs (IDW su celle da 0,25 m, NaN = non misurato) + 6 test
 ffi-android/   cdylib JNI: Java_app_easysignal_NativeCore_heatmap → [x0, y0, cella, colonne, righe, valori…]
 android/app/src/main/java/app/easysignal/
+  Neu.kt               tema, componenti e icone dell'interfaccia
+  RoomScan.kt          scansione degli ambienti (pavimento e ostacoli)
   MainActivity.kt      schede Misura / Rilievo / Salvati, permessi, comandi di debug
   MeasureViewModel.kt  stato condiviso: monitor Wi-Fi, motore di posizione, rilievo, archivio
   WifiMonitor.kt       RSSI dell'AP connesso ogni 250 ms + scansioni complete + Wi-Fi RTT
@@ -82,13 +85,16 @@ Punti da conoscere prima di toccare il codice:
   la nuova posizione è credibile. Soglie in `PositionEngine.companion`; il registro (`EasySignal`) scrive ogni evento.
 - **Passo**: rilevato dall'accelerometro (picco e discesa, `StepTracker`): il sensore passi di HyperOS arriva in
   ritardo e a gruppi. Lunghezza con Weinberg (`stepK · escursione^¼`), calibrata dall'AR.
-- **Bozza della pianta** (facoltativa, scelta nel Nuovo rilievo): `ArTracker.walls` trasforma i piani verticali di ARCore
-  in segmenti sul pavimento (≥ 40 cm), `engine.arToMap` li porta nelle coordinate della mappa, `SurveySession.walls`
-  li tiene per piano (ARCore li affina). Nel CSV sono righe `muro` con `x_m,y_m` → `x2_m,y2_m`. Non toccano la posizione.
+- **Scansione degli ambienti** (facoltativa, scelta nel Nuovo rilievo; sostituisce la vecchia bozza dei muri, inefficace sui muri
+  bianchi): `ArTracker.RoomSampler` raccoglie i punti AR sul pavimento e gli ostacoli, `RoomScan.kt` li tiene su celle da 10 cm
+  agganciate al percorso per ora (una correzione sposta anche loro). Salvata in `<id>_ambienti.txt`. Non tocca la posizione.
 - **Punti AR** disegnati sull'anteprima da `PointRenderer` (stessa nuvola usata per contarli).
 - **Torcia** (`ArTracker.updateTorch`): in automatico si accende quando ARCore segnala poca luce per 1 s, si spegne
   quando il sensore di luce frontale supera il doppio del valore all'accensione (minimo 15 lux) per 3 s.
 - **Formato CSV**: colonne in `SurveySession.CSV_HEADER`. Se aggiungi colonne mettile in fondo: il lettore usa i nomi, quindi i file vecchi restano leggibili.
+- **Stile** (`Neu.kt`, progetto Stitch "EasySignal AR Wi-Fi Tool"): tema chiaro neumorfico. Colori, ombre, pulsanti, selettori e icone
+  stanno lì: non usare i componenti Material grezzi. Le liste mettono i margini in `contentPadding`, altrimenti le ombre si tagliano.
+  I colori di mappe, JPG e PDF sono in `ReportRenderer`. Percorso: ardesia con AR, viola con i soli passi.
 - **Scala colori**: `HEAT_STOPS` / `HEAT_COLORS` in SurveyScreen.kt, da −90 a −30 dBm. Le altre grandezze (latenza, velocità)
   passano da `HeatScale.toPseudo` in ReportRenderer.kt e usano la stessa tavolozza.
 - **Riprese**: due punti del percorso a più di `SurveyStore.GAP_MS` (10 s) non vengono uniti da una linea.

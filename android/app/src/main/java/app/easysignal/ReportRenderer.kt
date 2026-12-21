@@ -78,13 +78,39 @@ data class ApPin(val x: Float, val y: Float, val label: String, val estimated: B
  * la stessa immagine si vede nell'app e finisce in JPG e PDF.
  */
 object ReportRenderer {
-    private const val NAVY = 0xFF0B1726.toInt()
-    private const val LINE = 0xFF243B58.toInt()
-    private const val INK = 0xFFE8EEF5.toInt()
-    private const val MUTED = 0xFF8FA3B8.toInt()
-    private const val YELLOW = 0xFFFACC15.toInt()
-    private const val CYAN = 0xFF22D3EE.toInt()
-    private const val WALL = 0xFFB8C4D6.toInt()   // muri della bozza: grigio chiaro
+    const val BG = 0xFFEDF2F5.toInt()      // sfondo
+    private const val LINE = 0xFFD0D9E0.toInt()
+    private const val INK = 0xFF3F4E59.toInt()
+    private const val MUTED = 0xFF576773.toInt()
+    private const val STEPS = 0xFF7C3AED.toInt()     // tratti con i soli passi
+    private const val PIN = 0xFF0369A1.toInt()       // AP
+    private const val ROOM_FLOOR = 0xB3FFFFFF.toInt()  // pavimento visto: bianco
+    private const val ROOM_EDGE = 0xB34A5A66.toInt()   // contorno degli ambienti
+    private const val ROOM_OBST = 0x664A5A66.toInt()   // ostacoli (mobili, pareti viste)
+
+    /**
+     * Disegna la scansione degli ambienti (già pulita): pavimento, ostacoli e contorno.
+     * [k] = pixel per metro, [sx]/[sy] da metri a pixel, [u] = unità per gli spessori.
+     */
+    fun drawRooms(c: Canvas, r: RoomCells, k: Float, sx: (Float) -> Float, sy: (Float) -> Float, u: Float, fillFloor: Boolean = true) {
+        if (r.isEmpty) return
+        val cell = RoomCells.CELL
+        val fill = Paint().apply { color = ROOM_FLOOR }
+        // con la mappa di calore sotto si disegnano solo contorno e ostacoli, per non sbiadirne i colori
+        // un rettangolo per casella, con i bordi arrotondati al pixel: le caselle vicine si toccano senza sovrapporsi
+        if (fillFloor) for (key in r.floor) {
+            val x = RoomCells.ci(key) * cell; val y = RoomCells.cj(key) * cell
+            c.drawRect(Math.round(sx(x)).toFloat(), Math.round(sy(y)).toFloat(), Math.round(sx(x + cell)).toFloat(), Math.round(sy(y + cell)).toFloat(), fill)
+        }
+        val ob = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ROOM_OBST }
+        val rad = maxOf(1.5f * u, cell * k * 0.35f)
+        for (key in r.obstacles) {
+            val x = (RoomCells.ci(key) + 0.5f) * cell; val y = (RoomCells.cj(key) + 0.5f) * cell
+            c.drawCircle(sx(x), sy(y), rad, ob)
+        }
+        val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ROOM_EDGE; strokeWidth = maxOf(2f * u, 1.5f); strokeCap = Paint.Cap.SQUARE }
+        for (l in r.outline()) c.drawLine(sx(l[0]), sy(l[1]), sx(l[2]), sy(l[3]), edge)
+    }
 
     private fun paint(color: Int, size: Float = 0f, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color; textSize = size
@@ -99,12 +125,12 @@ object ReportRenderer {
         s: SavedSurvey, heat: HeatGrid?, widthPx: Int, title: String? = null, subtitle: String? = null,
         legend: Boolean = heat != null, scale: HeatScale = HeatScale.SIGNAL,
         plan: Pair<Bitmap, PlanInfo>? = null, pins: List<ApPin> = emptyList(), dots: List<Triple<Float, Float, Float>>? = null,
-        walls: List<PosWall> = s.walls,
     ): MapRender {
+        val rooms = s.rooms.cleaned(s.path)
         val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
         s.path.forEach { xs += it.x; ys += it.y }; s.link.forEach { xs += it.x; ys += it.y }; s.scan.forEach { xs += it.x; ys += it.y }
         pins.forEach { xs += it.x; ys += it.y }
-        walls.forEach { xs += it.x1; xs += it.x2; ys += it.y1; ys += it.y2 }
+        rooms.bounds()?.let { b -> xs += b[0]; xs += b[2]; ys += b[1]; ys += b[3] }
         plan?.let { (b, p) -> planCorners(b, p).forEach { xs += it.first; ys += it.second } }
         var minX = (xs.minOrNull() ?: 0f) - 1.5f; var maxX = (xs.maxOrNull() ?: 0f) + 1.5f
         var minY = (ys.minOrNull() ?: 0f) - 1.5f; var maxY = (ys.maxOrNull() ?: 0f) + 1.5f
@@ -121,7 +147,7 @@ object ReportRenderer {
         val h = (top + mapH + bottom).toInt()
         val bmp = Bitmap.createBitmap(widthPx, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        c.drawColor(NAVY)
+        c.drawColor(BG)
         fun sx(x: Float) = ox + (x - minX) * k
         fun sy(y: Float) = top + (y - minY) * k
         val u = widthPx / 1080f   // unità di misura per spessori e testi
@@ -152,14 +178,11 @@ object ReportRenderer {
             val dst = RectF(sx(heat.x0), sy(heat.y0), sx(heat.x0 + heat.cols * heat.cell), sy(heat.y0 + heat.rows * heat.cell))
             c.drawBitmap(hb, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         }
-        // bozza della pianta: muri riconosciuti dall'AR
-        if (walls.isNotEmpty()) {
-            val wp = paint(WALL).apply { style = Paint.Style.STROKE; strokeWidth = 9f * u; strokeCap = Paint.Cap.ROUND }
-            for (w in walls) c.drawLine(sx(w.x1), sy(w.y1), sx(w.x2), sy(w.y2), wp)
-        }
-        // percorso: bianco con AR, giallo con i soli passi; nessuna linea tra un rilievo e la sua ripresa
+        // scansione degli ambienti: la forma del pavimento visto dall'AR
+        drawRooms(c, rooms, k, { sx(it) }, { sy(it) }, u, fillFloor = heat == null)
+        // percorso: ardesia con AR, viola con i soli passi; nessuna linea tra un rilievo e la sua ripresa
         val pp = paint(INK).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u; strokeCap = Paint.Cap.ROUND; alpha = 200 }
-        val py = paint(YELLOW).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u; strokeCap = Paint.Cap.ROUND; alpha = 220 }
+        val py = paint(STEPS).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u; strokeCap = Paint.Cap.ROUND; alpha = 220 }
         s.path.zipWithNext { a, b ->
             if (b.t - a.t <= SurveyStore.GAP_MS) c.drawLine(sx(a.x), sy(a.y), sx(b.x), sy(b.y), if (b.source == PosSource.STEPS) py else pp)
         }
@@ -171,25 +194,25 @@ object ReportRenderer {
         s.path.firstOrNull()?.let { c.drawRect(sx(it.x) - 9 * u, sy(it.y) - 9 * u, sx(it.x) + 9 * u, sy(it.y) + 9 * u, paint(INK)) }
         s.path.lastOrNull()?.let {
             c.drawCircle(sx(it.x), sy(it.y), 11f * u, paint(INK))
-            c.drawCircle(sx(it.x), sy(it.y), 11f * u, paint(NAVY).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u })
+            c.drawCircle(sx(it.x), sy(it.y), 11f * u, paint(BG).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u })
         }
         // AP: pieni se segnati, tratteggiati se stimati
         for (pin in pins) {
             val x = sx(pin.x); val y = sy(pin.y)
             if (pin.estimated) {
-                c.drawCircle(x, y, 22f * u, paint(CYAN).apply {
+                c.drawCircle(x, y, 22f * u, paint(PIN).apply {
                     style = Paint.Style.STROKE; strokeWidth = 4f * u; pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f * u, 8f * u), 0f)
                 })
-                c.drawCircle(x, y, 5f * u, paint(CYAN))
+                c.drawCircle(x, y, 5f * u, paint(PIN))
             } else {
-                c.drawCircle(x, y, 17f * u, paint(CYAN))
-                c.drawCircle(x, y, 17f * u, paint(NAVY).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u })
-                c.drawCircle(x, y, 5f * u, paint(NAVY))
+                c.drawCircle(x, y, 17f * u, paint(PIN))
+                c.drawCircle(x, y, 17f * u, paint(BG).apply { style = Paint.Style.STROKE; strokeWidth = 4f * u })
+                c.drawCircle(x, y, 5f * u, paint(BG))
             }
-            val tp = paint(CYAN, 24f * u, !pin.estimated).apply { textAlign = Paint.Align.CENTER }
+            val tp = paint(PIN, 24f * u, !pin.estimated).apply { textAlign = Paint.Align.CENTER }
             val txt = (if (pin.estimated) "≈ " else "") + pin.label.take(20)
             val tw = tp.measureText(txt)
-            c.drawRect(x - tw / 2 - 4 * u, y - 52 * u, x + tw / 2 + 4 * u, y - 26 * u, paint(NAVY).apply { alpha = 190 })
+            c.drawRect(x - tw / 2 - 4 * u, y - 52 * u, x + tw / 2 + 4 * u, y - 26 * u, paint(BG).apply { alpha = 190 })
             c.drawText(txt, x, y - 32 * u, tp)
         }
         // scala
@@ -209,7 +232,7 @@ object ReportRenderer {
                 c.drawText(v, x, ly + 48 * u, lp)
             }
             lp.textAlign = Paint.Align.LEFT
-            c.drawText("${scale.unit} · vuoto = non misurato · giallo = tratto stimato con i passi", pad, ly + 80 * u, lp)
+            c.drawText("${scale.unit} · vuoto = non misurato · viola = tratto stimato con i passi", pad, ly + 80 * u, lp)
         }
         return MapRender(bmp, minX, minY, k, ox, top)
     }
@@ -234,7 +257,7 @@ object ReportRenderer {
         val h = (520 * u).toInt()
         val bmp = Bitmap.createBitmap(widthPx, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        c.drawColor(NAVY)
+        c.drawColor(BG)
         val l = 80 * u; val r = widthPx - 24 * u; val t = 56 * u; val b = h - 64 * u
         fun fx(f: Int) = l + (f - fLo).toFloat() / (fHi - fLo) * (r - l)
         fun dy(dbm: Int) = b - ((dbm.coerceIn(-100, -20) + 100) / 80f) * (b - t)
@@ -248,8 +271,8 @@ object ReportRenderer {
         for ((ch, f) in ticks) c.drawText("$ch", fx(f), b + 34 * u, lab)
         c.drawLine(l, b, r, b, paint(MUTED).apply { strokeWidth = 2f * u })
         // AP: dal più debole al più forte, così i forti restano sopra
-        val palette = intArrayOf(0xFF22D3EE.toInt(), 0xFFA78BFA.toInt(), 0xFFF472B6.toInt(), 0xFF34D399.toInt(),
-            0xFFFB923C.toInt(), 0xFF60A5FA.toInt(), 0xFFFACC15.toInt(), 0xFFE879F9.toInt())
+        val palette = intArrayOf(0xFF0284C7.toInt(), 0xFF7C3AED.toInt(), 0xFFDB2777.toInt(), 0xFF059669.toInt(),
+            0xFFC2410C.toInt(), 0xFF2563EB.toInt(), 0xFF8A5A06.toInt(), 0xFFA21CAF.toInt())
         val labeled = list.sortedByDescending { it.rssiMax }.take(6).map { it.bssid }.toSet()
         val placed = ArrayList<RectF>()   // etichette già scritte, per non sovrapporle
         val labels = ArrayList<Triple<String, Float, Float>>()
@@ -281,7 +304,7 @@ object ReportRenderer {
                 rect = RectF(x - w / 2, y - hh, x + w / 2, y + 4 * u)
             }
             placed += rect
-            c.drawRect(rect, paint(NAVY).apply { alpha = 170 })
+            c.drawRect(rect, paint(BG).apply { alpha = 170 })
             c.drawText(txt, x, y, tp)
         }
         if (list.isEmpty()) c.drawText("Nessun AP in questa banda", (l + r) / 2, (t + b) / 2,
