@@ -15,7 +15,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,11 +23,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,21 +43,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
-private val Navy = Color(0xFF0B1726)
-private val Surface1 = Color(0xFF12233A)
-private val Line = Color(0xFF243B58)
-private val Ink = Color(0xFFE8EEF5)
-private val Muted = Color(0xFF8FA3B8)
-private val Strong = Color(0xFF34D399)
-private val Mid = Color(0xFFFACC15)
-private val Weak = Color(0xFFFB923C)
-private val NoSignal = Color(0xFFEF4444)
-
+/** Colore del segnale per i testi: tinte scure, leggibili sul fondo chiaro (le mappe usano [heatColor]). */
 fun rssiColor(rssi: Int): Color = when {
-    rssi >= -60 -> Strong
-    rssi >= -70 -> Mid
-    rssi >= -80 -> Weak
-    else -> NoSignal
+    rssi >= -60 -> Neu.Ok
+    rssi >= -70 -> Color(0xFF8A5A06)
+    rssi >= -80 -> Color(0xFFC2410C)
+    else -> Neu.Bad
 }
 
 class MainActivity : ComponentActivity() {
@@ -66,8 +62,8 @@ class MainActivity : ComponentActivity() {
             .onSuccess { g -> android.util.Log.i("EasySignal", "nucleo Rust ok: griglia ${g?.cols}x${g?.rows}") }
             .onFailure { e -> android.util.Log.e("EasySignal", "nucleo Rust non disponibile", e) }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Strong, background = Navy, surface = Surface1)) {
-                Surface(Modifier.fillMaxSize(), color = Navy) { AppRoot(vm) }
+            MaterialTheme(colorScheme = Neu.Scheme) {
+                Surface(Modifier.fillMaxSize(), color = Neu.Surface) { AppRoot(vm) }
             }
         }
         debugIntent(intent)
@@ -80,8 +76,9 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Solo nella versione di debug: comandi da adb per provare l'archivio senza toccare lo schermo.
-     *   adb shell am start -n app.easysignal/.MainActivity --es apri <id> --ei sezione 0|1|2 --es esporta csv|pdf|jpg
+     *   adb shell am start -n app.easysignal/.MainActivity --es apri <id>|ultimo --ei sezione 0|1|2 --es esporta csv|pdf|jpg
      *   … --es rilievo avvia|ap|velocita|ferma   oppure   --es rilievo riprendi --es id <id>
+     *   … --ei scheda 0|1|2|3                  (Misura, Rilievo, Salvati, finestra "Nuovo rilievo")
      *   … --es pianta_prova <id>                 (pianta disegnata, per provare allineamento ed esportazione)
      * I file esportati restano in cache/export (nessuna condivisione).
      */
@@ -110,7 +107,8 @@ class MainActivity : ComponentActivity() {
                 }.onFailure { android.util.Log.e("EasySignal", "pianta di prova non riuscita", it) }
             }.start()
         }
-        i.getStringExtra("apri")?.let { id ->
+        if (i.hasExtra("scheda")) vm.wantedTab.value = i.getIntExtra("scheda", 1)
+        i.getStringExtra("apri")?.let { if (it == "ultimo") vm.store.list().firstOrNull()?.id else it }?.let { id ->
             vm.openSaved.value = id
             if (i.hasExtra("sezione")) vm.openSection.value = i.getIntExtra("sezione", 0)
             i.getStringExtra("esporta")?.let { kind ->
@@ -162,29 +160,29 @@ fun AppRoot(vm: MeasureViewModel) {
     }
 
     var tab by rememberSaveable { mutableIntStateOf(1) }
+    var askNew by remember { mutableStateOf(false) }      // "+" in Salvati: apre "Nuovo rilievo" nella scheda Rilievo
+    val openSaved by vm.openSaved.collectAsStateWithLifecycle()
+    LaunchedEffect(openSaved) { if (openSaved != null) tab = 2 }
+    val resumeTick by vm.resumeTick.collectAsStateWithLifecycle()
+    LaunchedEffect(resumeTick) { if (resumeTick > 0) tab = 1 }
+    val wantedTab by vm.wantedTab.collectAsStateWithLifecycle()
+    LaunchedEffect(wantedTab) { wantedTab?.let { if (it == 3) { tab = 1; askNew = true } else tab = it; vm.wantedTab.value = null } }
+
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        TabRow(selectedTabIndex = tab, containerColor = Navy, contentColor = Strong) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Misura") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Rilievo") })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Salvati") })
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (tab == 2) SavedScreen(vm, onNew = { askNew = true; tab = 1 })
+            else if (!hasPermission) {
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Icon(Ico.Wifi, null, Modifier.size(40.dp), tint = Neu.Accent)
+                    Text("Serve il permesso posizione per leggere il Wi-Fi.", color = Neu.Ink, fontSize = 16.sp)
+                    LiquidButton(onClick = { permLauncher.launch(wifiPerms) }) { Text("Concedi") }
+                }
+            } else if (tab == 0) MeasureScreen(vm, hasPermission) {
+                permLauncher.launch(wifiPerms)
+            } else SurveyScreen(vm, askNew) { askNew = false }
         }
-        val openSaved by vm.openSaved.collectAsStateWithLifecycle()
-        LaunchedEffect(openSaved) { if (openSaved != null) tab = 2 }
-        val resumeTick by vm.resumeTick.collectAsStateWithLifecycle()
-        LaunchedEffect(resumeTick) { if (resumeTick > 0) tab = 1 }
-        Spacer(Modifier.height(8.dp))
-        if (tab == 2) SavedScreen(vm)
-        else if (!hasPermission) {
-            Column(Modifier.padding(16.dp)) {
-                Text("Serve il permesso posizione per leggere il Wi-Fi.", color = Ink)
-                Spacer(Modifier.height(8.dp))
-                Button(onClick = {
-                    permLauncher.launch(wifiPerms)
-                }) { Text("Concedi") }
-            }
-        } else if (tab == 0) MeasureScreen(vm, hasPermission) {
-            permLauncher.launch(wifiPerms)
-        } else SurveyScreen(vm)
+        NeuTabs(listOf("Misura", "Rilievo", "Salvati"), tab, { tab = it }, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+            icons = listOf(Ico.Gauge, Ico.Route, Ico.Folder), raised = true)
     }
 }
 
@@ -193,193 +191,230 @@ fun MeasureScreen(vm: MeasureViewModel, hasPermission: Boolean, requestPermissio
     val ctx = LocalContext.current
     val state by vm.monitor.state.collectAsStateWithLifecycle()
     val rec by vm.rec.collectAsStateWithLifecycle()
+    var allAps by rememberSaveable { mutableStateOf(false) }
 
     // orologio per "x s fa" e durata registrazione
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(500) } }
 
+    // margini nel contenuto e non attorno alla lista: altrimenti le ombre vengono tagliate
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item {
-            Text("EasySignal", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Text("Prototipo di misura", color = Muted, fontSize = 13.sp)
-        }
-
-        item {
-            Card {
-                Check(hasPermission, "Permesso posizione", "Android lo richiede per leggere le reti Wi-Fi.",
-                    action = "Concedi", onAction = requestPermission)
-                Check(state.locationEnabled, "Localizzazione attiva", "Senza, le scansioni restano vuote.", action = "Apri") {
-                    ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                }
-                val t = state.throttleEnabled
-                Check(
-                    ok = t == false,
-                    title = when (t) { null -> "Limitazione scansioni: non rilevabile"; true -> "Limitazione scansioni ATTIVA"; false -> "Limitazione scansioni disattivata" },
-                    subtitle = if (t == true) "Max 4 scansioni ogni 2 minuti. Opzioni sviluppatore → \"Limitazione scansione Wi-Fi\" → spento."
-                               else "Android lascia fare tutte le scansioni richieste.",
-                    warn = t != false,
-                    action = if (t == false) null else "Apri",
-                ) { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-            }
-        }
-
-        item {
-            Card {
-                val responders = state.aps.count { it.rttResponder }
-                Check(
-                    ok = state.rttSupported && responders > 0,
-                    title = "Wi-Fi RTT (distanza dagli AP)",
-                    subtitle = when {
-                        !state.rttSupported -> "Il telefono non lo supporta o è disattivato."
-                        responders == 0 -> "Il telefono lo supporta, ma nessun AP visibile risponde alle misure RTT."
-                        else -> "$responders AP compatibili · distanze misurate: ${state.rtt.size}"
-                    },
-                    warn = true,
-                ) {}
-            }
-        }
-
-        item { LinkCard(state) }
-
-        item {
-            Card {
-                Text("Scansioni complete", color = Ink, fontWeight = FontWeight.SemiBold)
-                Text("Richiedi una scansione ogni:", color = Muted, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2_000L, 5_000L, 10_000L, 30_000L).forEach { ms ->
-                        FilterChip(selected = state.scanIntervalMs == ms, onClick = { vm.monitor.setScanInterval(ms) },
-                            label = { Text("${ms / 1000} s", maxLines = 1) })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Misura", color = Neu.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                state.link?.let { l ->
+                    Row(Modifier.widthIn(max = 230.dp).neuRaised(CircleShape, 3.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(8.dp).background(rssiColor(l.rssi), CircleShape))
+                        Text("${l.ssid} · ${bandOf(l.frequencyMhz)}", color = Neu.Ink, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                val s = state.scan
-                Stat("Richieste", "${s.requested}")
-                Stat("Accettate / rifiutate", "${s.accepted} / ${s.rejected}", if (s.rejected > 0) Weak else Ink)
-                Stat("Risultati nuovi / vecchi", "${s.fresh} / ${s.stale}")
-                Stat("Intervallo medio tra risultati nuovi", if (s.avgFreshIntervalMs > 0) "%.1f s".format(s.avgFreshIntervalMs / 1000f) else "—")
-                Stat("Ultimo risultato nuovo", if (s.lastFreshAtMs > 0) "${(now - s.lastFreshAtMs) / 1000} s fa" else "—")
-                Stat("AP visti", "${state.aps.size}")
             }
         }
-
+        item { SignalDial(state.link) }
+        if (state.link != null) item {
+            NeuCard(gap = 10.dp) {
+                val recent = state.linkHistory.map { it.rssi }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ultimi 60 secondi", color = Neu.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (recent.isNotEmpty()) MonoText("min ${recent.min()} · max ${recent.max()}")
+                }
+                Box(Modifier.fillMaxWidth().neuInset(RoundedCornerShape(10.dp), 2.dp).padding(8.dp)) { Sparkline(state.linkHistory) }
+                Row {
+                    MonoText("−60 s", modifier = Modifier.weight(1f))
+                    MonoText("%.1f letture/s".format(state.linkReadsPerSec), modifier = Modifier.weight(1f))
+                    MonoText("ora", Neu.Accent)
+                }
+            }
+        }
         item {
-            Card {
-                Text("Registrazione", color = Ink, fontWeight = FontWeight.SemiBold)
-                Text("Salva ogni lettura in un file CSV, da esportare e analizzare.", color = Muted, fontSize = 12.sp)
-                Spacer(Modifier.height(8.dp))
-                if (rec.hasFile) {
-                    Stat("File", rec.fileName ?: "")
-                    Stat("Durata", if (rec.recording) "${(now - rec.startedAtMs) / 1000} s" else "ferma")
-                    Stat("Letture AP connesso", "${rec.linkRows}")
-                    Stat("Scansioni salvate", "${rec.scanRows}")
-                    Spacer(Modifier.height(8.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = vm::toggleRecording, enabled = hasPermission) {
-                        Text(if (rec.recording) "Ferma" else "Avvia registrazione")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("Reti vicine (${state.aps.size})")
+                NeuCard(gap = 0.dp) {
+                    if (state.aps.isEmpty()) Text("Nessun risultato ancora.", color = Neu.Muted, fontSize = 13.sp)
+                    val shown = if (allAps) state.aps else state.aps.take(5)
+                    shown.forEachIndexed { i, ap ->
+                        if (i > 0) HorizontalDivider(color = Neu.Outline.copy(alpha = .5f))
+                        ApRow(ap, connected = ap.bssid == state.link?.bssid, rtt = state.rtt[ap.bssid])
                     }
-                    if (rec.hasFile) OutlinedButton(onClick = {
-                        vm.shareIntent()?.let { ctx.startActivity(Intent.createChooser(it, "Esporta CSV")) }
-                    }) { Text("Esporta CSV") }
+                    if (state.aps.size > 5) TextButton(onClick = { allAps = !allAps }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text(if (allAps) "Mostra meno" else "Mostra tutte")
+                    }
                 }
             }
         }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("Stato del telefono")
+                NeuCard {
+                    Check(hasPermission, "Permesso posizione", "Android lo richiede per leggere le reti Wi-Fi.",
+                        action = "Concedi", onAction = requestPermission)
+                    Check(state.locationEnabled, "Localizzazione attiva", "Senza, le scansioni restano vuote.", action = "Apri") {
+                        ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    }
+                    val t = state.throttleEnabled
+                    Check(
+                        ok = t == false,
+                        title = when (t) { null -> "Limitazione scansioni: non rilevabile"; true -> "Limitazione scansioni attiva"; false -> "Limitazione scansioni disattivata" },
+                        subtitle = if (t == true) "Max 4 scansioni ogni 2 minuti. Opzioni sviluppatore → \"Limitazione scansione Wi-Fi\" → spento."
+                                   else "Android lascia fare tutte le scansioni richieste.",
+                        warn = t != false,
+                        action = if (t == false) null else "Apri",
+                    ) { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                    val responders = state.aps.count { it.rttResponder }
+                    Check(
+                        ok = state.rttSupported && responders > 0,
+                        title = "Wi-Fi RTT (distanza dagli AP)",
+                        subtitle = when {
+                            !state.rttSupported -> "Il telefono non lo supporta o è disattivato."
+                            responders == 0 -> "Il telefono lo supporta, ma nessun AP visibile risponde alle misure RTT."
+                            else -> "$responders AP compatibili · distanze misurate: ${state.rtt.size}"
+                        },
+                        warn = true,
+                    ) {}
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("Scansioni complete")
+                NeuCard {
+                    Text("Richiedi una scansione ogni", color = Neu.Muted, fontSize = 13.sp)
+                    val steps = listOf(2_000L, 5_000L, 10_000L, 30_000L)
+                    NeuTabs(steps.map { "${it / 1000} s" }, steps.indexOf(state.scanIntervalMs), { vm.monitor.setScanInterval(steps[it]) })
+                    Spacer(Modifier.height(4.dp))
+                    val s = state.scan
+                    Stat("Richieste", "${s.requested}")
+                    Stat("Accettate / rifiutate", "${s.accepted} / ${s.rejected}", if (s.rejected > 0) Neu.Warn else Neu.Ink)
+                    Stat("Risultati nuovi / vecchi", "${s.fresh} / ${s.stale}")
+                    Stat("Intervallo medio tra risultati nuovi", if (s.avgFreshIntervalMs > 0) "%.1f s".format(s.avgFreshIntervalMs / 1000f) else "—")
+                    Stat("Ultimo risultato nuovo", if (s.lastFreshAtMs > 0) "${(now - s.lastFreshAtMs) / 1000} s fa" else "—")
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("Registrazione")
+                NeuCard {
+                    Text("Salva ogni lettura in un file CSV, da esportare e analizzare.", color = Neu.Muted, fontSize = 13.sp)
+                    if (rec.hasFile) {
+                        Stat("File", rec.fileName ?: "")
+                        Stat("Durata", if (rec.recording) "${(now - rec.startedAtMs) / 1000} s" else "ferma")
+                        Stat("Letture AP connesso", "${rec.linkRows}")
+                        Stat("Scansioni salvate", "${rec.scanRows}")
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        NeuButton(onClick = vm::toggleRecording, enabled = hasPermission, modifier = Modifier.weight(1f)) {
+                            Text(if (rec.recording) "Ferma" else "Avvia", maxLines = 1)
+                        }
+                        if (rec.hasFile) NeuButton(onClick = {
+                            vm.shareIntent()?.let { ctx.startActivity(Intent.createChooser(it, "Esporta CSV")) }
+                        }, modifier = Modifier.weight(1f)) { Icon(Ico.Download, null, Modifier.size(18.dp), tint = Neu.Accent); Text("CSV", maxLines = 1) }
+                    }
+                }
+            }
+        }
+    }
+}
 
-        item { Text("Access point (ultima scansione)", color = Ink, fontWeight = FontWeight.SemiBold) }
-        items(state.aps, key = { it.bssid + it.frequencyMhz }) { ap -> ApRow(ap, connected = ap.bssid == state.link?.bssid, rtt = state.rtt[ap.bssid]) }
-        if (state.aps.isEmpty()) item { Text("Nessun risultato ancora.", color = Muted, fontSize = 13.sp) }
+/** Quadrante del segnale: arco da −90 a −30 dBm con i colori della scala. */
+@Composable
+private fun SignalDial(link: LinkReading?) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(236.dp).neuRaised(CircleShape, 8.dp).padding(16.dp)) {
+            Box(Modifier.fillMaxSize().neuInset(CircleShape, 4.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize().padding(16.dp)) {
+                    val w = 11.dp.toPx(); val from = 140f; val span = 260f
+                    val tl = Offset(w / 2, w / 2); val sz = Size(size.width - w, size.height - w)
+                    drawArc(Neu.Outline, from, span, false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
+                    val q = link?.let { ((it.rssi + 90) / 60f).coerceIn(0.01f, 1f) } ?: return@Canvas
+                    // a piccoli tratti, ognuno col suo colore della scala
+                    val n = (span * q / 4f).toInt().coerceAtLeast(1)
+                    for (i in 0..n) {
+                        val a = span * q * i / n
+                        val c = Color(heatColor(-90f + 60f * a / span))
+                        if (i == 0 || i == n) drawArc(c, from + a, 0.1f, false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
+                        else drawArc(c, from + a - 2.4f, 4.8f, false, tl, sz, style = Stroke(w))
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (link == null) {
+                        Icon(Ico.Wifi, null, Modifier.size(34.dp), tint = Neu.Muted)
+                        Text("Non connesso", color = Neu.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Collegati a una rete", color = Neu.Muted, fontSize = 12.sp)
+                    } else {
+                        Text("${link.rssi}", color = rssiColor(link.rssi), fontSize = 44.sp, fontWeight = FontWeight.Bold)
+                        Text("dBm", color = Neu.Muted, fontSize = 13.sp)
+                        Spacer(Modifier.height(4.dp))
+                        MonoText("${link.linkSpeedMbps} Mbps", Neu.Accent)
+                        MonoText("canale ${channelOf(link.frequencyMhz)}")
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun Card(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().background(Surface1, RoundedCornerShape(16.dp)).padding(14.dp),
-        content = content,
-    )
-}
-
-@Composable
 private fun Check(ok: Boolean, title: String, subtitle: String, warn: Boolean = false, action: String? = null, onAction: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (ok) "✔" else if (warn) "▲" else "✕", color = if (ok) Strong else if (warn) Mid else NoSignal, modifier = Modifier.width(24.dp))
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(if (ok) Ico.Check else Ico.Alert, if (ok) "A posto" else "Da controllare", Modifier.size(22.dp), tint = if (ok) Neu.Ok else if (warn) Neu.Warn else Neu.Bad)
         Column(Modifier.weight(1f)) {
-            Text(title, color = Ink, fontSize = 14.sp)
-            Text(subtitle, color = Muted, fontSize = 12.sp)
+            Text(title, color = Neu.Ink, fontSize = 14.5.sp)
+            Text(subtitle, color = Neu.Muted, fontSize = 12.sp, lineHeight = 16.sp)
         }
         if (!ok && action != null) TextButton(onClick = onAction) { Text(action) }
     }
 }
 
 @Composable
-private fun Stat(label: String, value: String, color: Color = Ink) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Text(label, color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Text(value, color = color, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-    }
-}
-
-@Composable
-private fun LinkCard(state: MonitorState) {
-    val link = state.link
-    Card {
-        if (link == null) {
-            Text("Non connesso a una rete Wi-Fi", color = Ink)
-            Text("Il segnale in tempo reale serve una connessione; le scansioni funzionano comunque.", color = Muted, fontSize = 12.sp)
-            return@Card
-        }
-        Text("${link.ssid} · ${bandOf(link.frequencyMhz)} · canale ${channelOf(link.frequencyMhz)}", color = Muted, fontSize = 12.sp)
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text("${link.rssi}", color = rssiColor(link.rssi), fontSize = 48.sp, fontWeight = FontWeight.Light)
-            Text(" dBm", color = Muted, fontSize = 16.sp, modifier = Modifier.padding(bottom = 10.dp))
-            Spacer(Modifier.weight(1f))
-            Column(horizontalAlignment = Alignment.End) {
-                Text("${link.linkSpeedMbps} Mbps", color = Ink, fontSize = 13.sp)
-                Text("%.1f letture/s".format(state.linkReadsPerSec), color = Muted, fontSize = 12.sp)
-            }
-        }
-        Text(link.bssid, color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-        Spacer(Modifier.height(10.dp))
-        Sparkline(state.linkHistory)
-        Text("ultimi 60 s · da −90 a −30 dBm", color = Muted, fontSize = 11.sp)
+private fun Stat(label: String, value: String, color: Color = Neu.Ink) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(label, color = Neu.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        MonoText(value, color, 13)
     }
 }
 
 @Composable
 private fun Sparkline(history: List<LinkReading>) {
-    Canvas(Modifier.fillMaxWidth().height(70.dp)) {
+    Canvas(Modifier.fillMaxWidth().height(68.dp)) {
         val nowMs = System.currentTimeMillis()
-        listOf(-60, -70, -80).forEach { lvl ->
+        listOf(-50, -70).forEach { lvl ->
             val y = size.height * (1 - (lvl + 90) / 60f)
-            drawLine(Line, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+            drawLine(Neu.Outline, Offset(0f, y), Offset(size.width, y), strokeWidth = 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
         }
         if (history.size < 2) return@Canvas
         val path = Path()
+        var lastX = 0f; var lastY = 0f; var firstX = 0f
         history.forEachIndexed { i, r ->
-            val x = size.width * (1 - (nowMs - r.timeMs) / 60_000f)
+            val x = (size.width * (1 - (nowMs - r.timeMs) / 60_000f)).coerceAtLeast(0f)
             val y = size.height * (1 - ((r.rssi.coerceIn(-90, -30) + 90) / 60f))
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            if (i == 0) { path.moveTo(x, y); firstX = x } else path.lineTo(x, y)
+            lastX = x; lastY = y
         }
-        drawPath(path, rssiColor(history.last().rssi), style = Stroke(width = 4f))
+        val area = Path().apply { addPath(path); lineTo(lastX, size.height); lineTo(firstX, size.height); close() }
+        drawPath(area, Brush.verticalGradient(listOf(Neu.Primary.copy(alpha = .35f), Neu.Primary.copy(alpha = 0f))))
+        drawPath(path, Neu.Primary, style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(Neu.Accent, 9f, Offset(lastX, lastY))
     }
 }
 
 @Composable
 private fun ApRow(ap: ApReading, connected: Boolean, rtt: RttReading? = null) {
-    Row(
-        Modifier.fillMaxWidth().background(Surface1, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Ico.Wifi, null, Modifier.size(20.dp), tint = rssiColor(ap.rssi))
         Column(Modifier.weight(1f)) {
-            Text(ap.ssid + if (connected) "  · connesso" else "", color = Ink, fontSize = 14.sp)
-            Text("${ap.bssid} · ${bandOf(ap.frequencyMhz)} · ch ${channelOf(ap.frequencyMhz)} · ${ap.ageMs / 1000} s fa",
-                color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            Text(ap.ssid + if (connected) " · connesso" else "", color = Neu.Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            MonoText("${bandOf(ap.frequencyMhz)} · canale ${channelOf(ap.frequencyMhz)} · ${ap.ageMs / 1000} s fa", size = 11)
+            MonoText(ap.bssid, size = 11)
         }
-        if (rtt != null) Text("%.1f m  ".format(rtt.distanceM), color = Color(0xFF22D3EE), fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-        else if (ap.rttResponder) Text("RTT  ", color = Color(0xFF22D3EE), fontSize = 11.sp)
-        Text("${ap.rssi}", color = rssiColor(ap.rssi), fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+        if (rtt != null) MonoText("%.1f m".format(rtt.distanceM), Neu.Accent, 13)
+        else if (ap.rttResponder) MonoText("RTT", Neu.Accent, 11)
+        MonoText("${ap.rssi} dBm", rssiColor(ap.rssi), 14)
     }
 }

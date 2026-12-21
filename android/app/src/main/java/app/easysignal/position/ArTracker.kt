@@ -24,7 +24,6 @@ import kotlin.math.atan2
 data class ArPose(val t: Long, val x: Float, val z: Float, val forwardYaw: Float, val tracking: Boolean, val reason: String, val features: Int = 0)
 
 /** Muro riconosciuto dall'AR, come segmento sul pavimento, in coordinate AR (x, z). [id] resta lo stesso mentre ARCore lo affina. */
-data class ArWall(val id: Int, val x1: Float, val z1: Float, val x2: Float, val z2: Float)
 
 /**
  * Tracciamento ARCore. Mostra l'anteprima della camera in una GLSurfaceView
@@ -41,12 +40,11 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
     /** La torcia è accesa adesso. */
     val torchOn = kotlinx.coroutines.flow.MutableStateFlow(false)
     private var darkSince = 0L
-    /** Riconoscere i muri (piani verticali) per la bozza della pianta: solo se l'utente l'ha scelto. */
-    @Volatile var wallsEnabled = false
-    /** Muri riconosciuti, chiamato dal thread GL circa due volte al secondo quando [wallsEnabled]. */
-    @Volatile var onWalls: ((List<ArWall>) -> Unit)? = null
-    private var wallsConfigured = false
-    private var lastWallsT = 0L
+    /** Registrare la scansione degli ambienti (pavimento e ostacoli): solo se l'utente l'ha scelta. */
+    @Volatile var roomsEnabled = false
+    /** Punti nuovi della scansione, chiamato dal thread GL circa due volte al secondo quando [roomsEnabled]. */
+    @Volatile var onRooms: ((List<app.easysignal.RoomSample>) -> Unit)? = null
+    private val rooms = RoomSampler()
     private val points = PointRenderer()
     private var brightSince = 0L
     private var onLux = 0f                       // luce della stanza quando la torcia si è accesa
@@ -97,7 +95,7 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
                         planeFindingMode = Config.PlaneFindingMode.HORIZONTAL // aiuta l'aggancio iniziale
                         lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY  // serve per la torcia automatica
                     }
-                    s.configure(c); config = c; torchOn.value = false; wallsConfigured = false
+                    s.configure(c); config = c; torchOn.value = false; rooms.reset()
                 }
             } catch (e: Exception) {
                 Log.w("ArTracker", "ARCore non disponibile", e)
@@ -150,7 +148,6 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
         val cam = frame.camera
         val now = System.currentTimeMillis()
         updateTorch(s, frame, cam.trackingFailureReason == com.google.ar.core.TrackingFailureReason.INSUFFICIENT_LIGHT, now)
-        updateWallMode(s)
         if (cam.trackingState == TrackingState.TRACKING) {
             val p = cam.pose
             val z = p.zAxis // la camera guarda verso -Z
@@ -161,52 +158,21 @@ class ArTracker(private val activity: Activity, private val onPose: (ArPose) -> 
                     cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(projM, 0, 0.05f, 50f)
                     android.opengl.Matrix.multiplyMM(vpM, 0, projM, 0, viewM, 0)
                     points.draw(pc.points, vpM)
+                    if (roomsEnabled) rooms.points(now, p, pc.points.duplicate())
                     pc.points.remaining() / 4
                 }
             }.getOrDefault(0)
             onPose(ArPose(now, p.tx(), p.tz(), atan2(-z[0], z[2]), true, "", features))
-            if (wallsEnabled && now - lastWallsT > 500) { lastWallsT = now; onWalls?.invoke(walls(s)) }
+            if (roomsEnabled) {
+                rooms.updateFloor(now, s, p.ty())
+                rooms.take(now)?.let { onRooms?.invoke(it) }
+            }
         } else {
             onPose(ArPose(now, 0f, 0f, 0f, false, cam.trackingFailureReason.name))
         }
     }
 
     private val viewM = FloatArray(16); private val projM = FloatArray(16); private val vpM = FloatArray(16)
-
-    /** Attiva o disattiva il riconoscimento dei piani verticali quando cambia la scelta. */
-    private fun updateWallMode(s: Session) {
-        if (wallsEnabled == wallsConfigured) return
-        val c = config ?: return
-        runCatching {
-            c.planeFindingMode = if (wallsEnabled) Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL else Config.PlaneFindingMode.HORIZONTAL
-            s.configure(c); wallsConfigured = wallsEnabled
-            Log.i("EasySignal", "riconoscimento muri ${if (wallsEnabled) "acceso" else "spento"}")
-        }.onFailure { Log.w("EasySignal", "riconoscimento muri non disponibile", it); wallsEnabled = false }
-    }
-
-    /**
-     * Piani verticali in tracciamento → segmenti sul pavimento: il bordo del piano proiettato sulla direzione
-     * orizzontale del muro (perpendicolare alla sua normale). Sotto i 40 cm si scarta (mobili, ante, rumore).
-     */
-    private fun walls(s: Session): List<ArWall> = s.getAllTrackables(com.google.ar.core.Plane::class.java).mapNotNull { pl ->
-        if (pl.type != com.google.ar.core.Plane.Type.VERTICAL || pl.trackingState != TrackingState.TRACKING || pl.subsumedBy != null) return@mapNotNull null
-        val c = pl.centerPose
-        val n = c.yAxis                                   // normale del piano
-        var dx = -n[2]; var dz = n[0]
-        val len = kotlin.math.hypot(dx, dz); if (len < 0.5f) return@mapNotNull null   // non è davvero verticale
-        dx /= len; dz /= len
-        val poly = pl.polygon; poly.rewind()
-        var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE
-        val local = FloatArray(3); val world = FloatArray(3)
-        while (poly.remaining() >= 2) {
-            local[0] = poly.get(); local[1] = 0f; local[2] = poly.get()
-            c.transformPoint(local, 0, world, 0)
-            val proj = (world[0] - c.tx()) * dx + (world[2] - c.tz()) * dz
-            if (proj < lo) lo = proj; if (proj > hi) hi = proj
-        }
-        if (hi - lo < 0.4f) return@mapNotNull null
-        ArWall(System.identityHashCode(pl), c.tx() + dx * lo, c.tz() + dz * lo, c.tx() + dx * hi, c.tz() + dz * hi)
-    }
 
     /**
      * Torcia automatica. Si accende quando ARCore segnala poca luce per più di un secondo (è lui a sapere se
@@ -327,3 +293,55 @@ private class BackgroundRenderer {
 
 private fun floatBuf(a: FloatArray): FloatBuffer =
     ByteBuffer.allocateDirect(a.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(a); position(0) }
+
+
+/**
+ * Scansione degli ambienti: divide i punti visti dall'AR in "pavimento" e "ostacolo" in base all'altezza dal
+ * pavimento, e li passa una volta sola per cubetto di 10 cm. L'altezza del pavimento è quella del piano
+ * orizzontale più grande tra 0,6 e 2 m sotto la camera (esclude tavoli e mensole, che stanno più in alto).
+ */
+private class RoomSampler {
+    private val seen = HashSet<Long>()
+    private val pending = ArrayList<app.easysignal.RoomSample>()
+    private var floorY: Float? = null
+    private var lastFloorT = 0L
+    private var lastTakeT = 0L
+
+    fun reset() { seen.clear(); pending.clear(); floorY = null }
+
+    fun updateFloor(now: Long, s: Session, camY: Float) {
+        if (now - lastFloorT < 1000) return
+        lastFloorT = now
+        var best = 0f; var y: Float? = null
+        for (pl in s.getAllTrackables(com.google.ar.core.Plane::class.java)) {
+            if (pl.type != com.google.ar.core.Plane.Type.HORIZONTAL_UPWARD_FACING || pl.trackingState != TrackingState.TRACKING || pl.subsumedBy != null) continue
+            val drop = camY - pl.centerPose.ty()
+            if (drop < 0.6f || drop > 2f) continue
+            val area = pl.extentX * pl.extentZ
+            if (area > best) { best = area; y = pl.centerPose.ty() }
+        }
+        if (y != null && best >= 0.25f) floorY = y
+    }
+
+    fun points(now: Long, cam: com.google.ar.core.Pose, b: FloatBuffer) {
+        val fy = floorY ?: return
+        val cx = cam.tx(); val cz = cam.tz()
+        while (b.remaining() >= 4) {
+            val x = b.get(); val y = b.get(); val z = b.get(); val c = b.get()
+            if (c < 0.2f) continue
+            val h = y - fy
+            val obstacle = when { kotlin.math.abs(h) <= 0.10f -> false; h in 0.2f..2f -> true; else -> continue }
+            if (kotlin.math.hypot(x - cx, z - cz) > 6f) continue      // troppo lontano: poco preciso
+            val k = (kotlin.math.floor(x * 10).toLong() and 0xFFFFF) or ((kotlin.math.floor(z * 10).toLong() and 0xFFFFF) shl 20) or
+                ((if (obstacle) 1L else 0L) shl 40)
+            if (seen.add(k)) pending += app.easysignal.RoomSample(now, x - cx, z - cz, obstacle)
+        }
+    }
+
+    /** I punti raccolti dall'ultima volta, al massimo due volte al secondo. */
+    fun take(now: Long): List<app.easysignal.RoomSample>? {
+        if (now - lastTakeT < 500 || pending.isEmpty()) return null
+        lastTakeT = now
+        return ArrayList(pending).also { pending.clear() }
+    }
+}

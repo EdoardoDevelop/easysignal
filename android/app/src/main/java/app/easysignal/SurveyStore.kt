@@ -41,7 +41,6 @@ data class PosRtt(val t: Long, val x: Float, val y: Float, val bssid: String, va
 data class PosLatency(val t: Long, val x: Float, val y: Float, val gatewayMs: Float?, val internetMs: Float?)
 data class PosSpeed(val t: Long, val x: Float, val y: Float, val mbps: Float)
 data class PosMark(val t: Long, val x: Float, val y: Float, val bssid: String, val ssid: String)
-data class PosWall(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
 
 /** Un rilievo caricato dal disco, con le posizioni già calcolate. */
 data class SavedSurvey(
@@ -54,13 +53,13 @@ data class SavedSurvey(
     val speed: List<PosSpeed>,
     val marks: List<PosMark>,
     val csvFile: File,
-    /** Bozza della pianta (muri riconosciuti dall'AR); vuota se non è stata scelta. */
-    val walls: List<PosWall> = emptyList(),
+    /** Scansione degli ambienti (pavimento e ostacoli visti dall'AR); vuota se non è stata scelta. */
+    val rooms: RoomCells = RoomCells(),
 )
 
 /**
  * Archivio dei rilievi in files/rilievi: per ognuno <id>.csv (i dati), <id>.json (nome, riassunto,
- * allineamento della pianta) ed eventualmente <id>_pianta.png.
+ * allineamento della pianta) ed eventualmente <id>_pianta.png e <id>_ambienti.txt (scansione degli ambienti).
  * L'id è l'ora di inizio (yyyyMMdd_HHmmss); il nome si può cambiare senza toccare i dati.
  */
 class SurveyStore(context: Context) {
@@ -80,6 +79,10 @@ class SurveyStore(context: Context) {
         val tmp = File(dir, "$id.csv.tmp")
         session.writeCsv(tmp)
         if (!tmp.renameTo(csv)) { tmp.copyTo(csv, overwrite = true); tmp.delete() }
+        session.roomCells()?.let { cells ->
+            val t = File(dir, "${id}_ambienti.txt.tmp"); cells.write(t)
+            val f = roomsFile(id); if (!t.renameTo(f)) { t.copyTo(f, overwrite = true); t.delete() }
+        }
         val name = session.name?.takeIf { it.isNotBlank() } ?: old?.name ?: defaultName(session.startedAt)
         val loaded = parse(csv, id, name, session.startedAt)
         writeMeta(loaded.meta.copy(plan = old?.plan))
@@ -95,7 +98,7 @@ class SurveyStore(context: Context) {
         val meta = readMeta(id)
         val s = parse(csv, id, meta?.name ?: id, meta?.startedAt ?: 0L)
         if (meta == null) writeMeta(s.meta)
-        return s.copy(meta = s.meta.copy(plan = meta?.plan))
+        return s.copy(meta = s.meta.copy(plan = meta?.plan), rooms = runCatching { RoomCells.read(roomsFile(id)) }.getOrDefault(RoomCells()))
     }
 
     fun rename(id: String, name: String) {
@@ -104,21 +107,13 @@ class SurveyStore(context: Context) {
     }
 
     fun delete(id: String) {
-        File(dir, "$id.csv").delete(); File(dir, "$id.json").delete(); File(dir, "${id}_pianta.png").delete()
+        File(dir, "$id.csv").delete(); File(dir, "$id.json").delete(); File(dir, "${id}_pianta.png").delete(); roomsFile(id).delete()
     }
 
-    /** Toglie dal CSV tutte le righe di un tipo (es. "muro" per eliminare la bozza della pianta). */
-    fun removeRows(id: String, tipo: String) {
-        val csv = File(dir, "$id.csv").takeIf { it.exists() } ?: return
-        val lines = csv.readLines()
-        val col = splitCsv(lines.firstOrNull() ?: return).indexOf("tipo")
-        val tmp = File(dir, "$id.csv.tmp")
-        tmp.bufferedWriter().use { w ->
-            w.write(lines.first() + "\n")
-            lines.drop(1).filter { it.isNotBlank() && splitCsv(it).getOrNull(col) != tipo }.forEach { w.write(it + "\n") }
-        }
-        if (!tmp.renameTo(csv)) { tmp.copyTo(csv, overwrite = true); tmp.delete() }
-    }
+    fun roomsFile(id: String) = File(dir, "${id}_ambienti.txt")
+
+    /** Elimina la scansione degli ambienti di un rilievo. */
+    fun removeRooms(id: String) { roomsFile(id).delete() }
 
     /** Sostituisce le posizioni degli AP segnate (righe "ap" del CSV). */
     fun setMarks(id: String, marks: List<PosMark>) {
@@ -211,7 +206,6 @@ class SurveyStore(context: Context) {
         val path = ArrayList<PathPoint>(); val link = ArrayList<PosLink>()
         val scan = ArrayList<PosScan>(); val rtt = ArrayList<PosRtt>()
         val lat = ArrayList<PosLatency>(); val spd = ArrayList<PosSpeed>(); val marks = ArrayList<PosMark>()
-        val walls = ArrayList<PosWall>()
         for (line in lines.drop(1)) {
             if (line.isBlank()) continue
             val c = splitCsv(line)
@@ -229,7 +223,6 @@ class SurveyStore(context: Context) {
                 "latenza" -> lat += PosLatency(t, x, y, f("latenza_gw_ms"), f("latenza_net_ms"))
                 "velocita" -> f("download_mbps")?.let { spd += PosSpeed(t, x, y, it) }
                 "ap" -> marks += PosMark(t, x, y, s("bssid"), s("ssid"))
-                "muro" -> { val x2 = f("x2_m"); val y2 = f("y2_m"); if (x2 != null && y2 != null) walls += PosWall(x, y, x2, y2) }
             }
         }
         path.sortBy { it.t }; link.sortBy { it.t }; scan.sortBy { it.t }
@@ -242,7 +235,7 @@ class SurveyStore(context: Context) {
             id, name, if (startedAtHint > 0) startedAtHint else start, active, dist, link.size, scan.size,
             scan.map { it.bssid }.toSet().size, if (link.isEmpty()) null else link.map { it.rssi }.average().toInt(),
         )
-        return SavedSurvey(meta, path, link, scan, rtt, lat, spd, marks, csv, walls)
+        return SavedSurvey(meta, path, link, scan, rtt, lat, spd, marks, csv)
     }
 
     private fun sourceOf(s: String) = when (s) {

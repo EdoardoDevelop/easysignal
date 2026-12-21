@@ -9,10 +9,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +24,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -56,14 +63,8 @@ import app.easysignal.position.TorchMode
 import kotlin.math.hypot
 import kotlin.math.max
 
-private val SNavy = Color(0xFF0B1726)
-private val SSurface = Color(0xFF12233A)
-private val SLine = Color(0xFF243B58)
-private val SInk = Color(0xFFE8EEF5)
-private val SMuted = Color(0xFF8FA3B8)
-
 @Composable
-fun SurveyScreen(vm: MeasureViewModel) {
+fun SurveyScreen(vm: MeasureViewModel, askNew: Boolean = false, onAsked: () -> Unit = {}) {
     val ctx = LocalContext.current
     val activity = ctx as Activity
     val pos by vm.engine.state.collectAsStateWithLifecycle()
@@ -90,9 +91,9 @@ fun SurveyScreen(vm: MeasureViewModel) {
 
     // ---- sensori: contapassi sempre, AR se scelto
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val tracker = remember(useAr, camOk) { if (useAr && camOk) ArTracker(activity, vm::onArPose).also { it.onWalls = vm::onArWalls } else null }
-    // riconoscimento dei muri solo durante un rilievo con la bozza della pianta scelta
-    LaunchedEffect(tracker, info.active, info.wallsOn) { tracker?.wallsEnabled = info.active && info.wallsOn }
+    val tracker = remember(useAr, camOk) { if (useAr && camOk) ArTracker(activity, vm::onArPose).also { it.onRooms = vm::onRoomSamples } else null }
+    // scansione degli ambienti solo durante un rilievo che l'ha scelta
+    LaunchedEffect(tracker, info.active, info.roomsOn) { tracker?.roomsEnabled = info.active && info.roomsOn }
     DisposableEffect(lifecycle, tracker, stepsOk) {
         fun resume() { if (stepsOk) vm.startSensors(); vm.setArMessage(tracker?.resume()) }
         fun pause() { vm.stopSensors(); tracker?.pause(); vm.onArInterrupted() }
@@ -108,6 +109,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
     var correcting by remember { mutableStateOf(false) }
     var showHeat by remember { mutableStateOf(false) }
     var newSurvey by remember { mutableStateOf(false) }
+    LaunchedEffect(askNew) { if (askNew) { if (!info.active) newSurvey = true; onAsked() } }
     var resumed by remember { mutableStateOf(false) }
     val resumeTick by vm.resumeTick.collectAsStateWithLifecycle()
     LaunchedEffect(resumeTick) { if (resumeTick > 0) { correcting = true; resumed = true } }
@@ -121,53 +123,63 @@ fun SurveyScreen(vm: MeasureViewModel) {
         value = withContext(Dispatchers.Default) { NativeCore.heatmap(pts)?.let(::toHeatImage) }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // ---- intestazione: segnale e stato
-        Row(verticalAlignment = Alignment.Bottom) {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 val l = wifi.link
-                Text(l?.let { "${it.ssid} · ${bandOf(it.frequencyMhz)}" } ?: "Non connesso", color = SMuted, fontSize = 12.sp)
-                Text(l?.let { "${it.rssi} dBm" } ?: "—", color = l?.let { rssiColor(it.rssi) } ?: SMuted, fontSize = 34.sp, fontWeight = FontWeight.Light)
+                val col = l?.let { rssiColor(it.rssi) } ?: Neu.Muted
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(8.dp).background(col, CircleShape))
+                    Text(l?.let { "${it.ssid} · ${bandOf(it.frequencyMhz)}" } ?: "Non connesso", color = Neu.Muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row {
+                    Text(l?.let { "${it.rssi}" } ?: "—", color = col, fontSize = 34.sp, fontWeight = FontWeight.Bold, modifier = Modifier.alignByBaseline())
+                    if (l != null) Text(" dBm", color = col, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.alignByBaseline())
+                }
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("misure ${info.linkSamples} · AP ${info.apCount}", color = SInk, fontSize = 13.sp)
-                Text("passi ${pos.steps}", color = SMuted, fontSize = 12.sp)
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 6.dp)) {
+                MonoText("misure ${info.linkSamples} · AP ${info.apCount}", Neu.Ink, 13)
+                MonoText("passi ${pos.steps}")
             }
         }
 
         // ---- anteprima camera (AR) + stato tracciamento
-        Box(Modifier.fillMaxWidth().height(if (tracker != null) 160.dp else 84.dp).clip(RoundedCornerShape(14.dp)).background(SSurface)) {
+        Box(Modifier.fillMaxWidth().height(if (tracker != null) 160.dp else 84.dp).neuRaised(Neu.Btn).clip(Neu.Btn).background(Neu.Recessed)) {
             // key: se il tracker viene ricreato (AR spento e riacceso) serve una vista nuova
             if (tracker != null) key(tracker) { AndroidView(factory = { tracker.view }, modifier = Modifier.fillMaxSize()) }
             Row(Modifier.padding(8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val (label, color) = when {
-                    pos.arTracking && pos.arReason != null -> "AR ok · pochi punti" to Color(0xFFFACC15)
-                    pos.arTracking -> "AR ok" to Color(0xFF34D399)
-                    tracker != null && pos.arReason != null && pos.arReason != "perso" -> "AR incerto · uso i passi" to Color(0xFFFACC15)
-                    tracker != null -> "AR in aggancio · uso i passi" to Color(0xFFFACC15)
-                    !arSupported -> "AR non supportato · uso i passi" to Color(0xFFFACC15)
-                    else -> "Solo passi" to Color(0xFFFACC15)
+                    pos.arTracking && pos.arReason != null -> "AR ok · pochi punti" to Neu.Warn
+                    pos.arTracking -> "AR ok" to Neu.Ok
+                    tracker != null && pos.arReason != null && pos.arReason != "perso" -> "AR incerto · uso i passi" to Neu.Warn
+                    tracker != null -> "AR in aggancio · uso i passi" to Neu.Warn
+                    !arSupported -> "AR non supportato · uso i passi" to Neu.Warn
+                    else -> "Solo passi" to Neu.Warn
                 }
                 Pill(label, color)
-                Pill("± %.1f m".format(pos.uncertaintyM), SMuted)
-                if (info.active && info.wallsOn) Pill("muri ${info.wallCount}", if (info.wallCount > 0) Color(0xFFB8C4D6) else SMuted)
-                if (tracker != null) Pill("punti ${pos.features}", if (pos.features < PositionEngine.MIN_FEATURES) Color(0xFFFACC15) else SMuted)
+                Pill("± %.1f m".format(pos.uncertaintyM), Neu.Muted)
+                if (info.active && info.roomsOn) Pill("ambienti %.0f m²".format(info.roomsM2), if (info.roomsM2 > 0) Neu.Accent else Neu.Muted)
+                if (tracker != null) Pill("punti ${pos.features}", if (pos.features < PositionEngine.MIN_FEATURES) Neu.Warn else Neu.Muted)
                 if (net.latencyOn) Pill("ping " + (net.lastGatewayMs?.let { "%.0f".format(it) } ?: "–") + " / " +
                     (net.lastInternetMs?.let { "%.0f ms".format(it) } ?: "– ms"), latencyColor(net.lastGatewayMs))
             }
-            Row(Modifier.align(Alignment.BottomStart).padding(8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Pill("passo %.2f m%s".format(pos.stepLengthM, if (pos.stepCalibrated) " ✓" else ""), if (pos.stepCalibrated) Color(0xFF34D399) else SMuted)
-                if (vm.barometer.available) Pill("piano %+d · %+.1f m".format(pos.floor, pos.heightM), if (pos.floor != 0) Color(0xFF22D3EE) else SMuted)
+            Row(Modifier.align(Alignment.BottomStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+              // la riga di sinistra scorre se non ci sta; "Spegni AR" resta sempre visibile a destra
+              Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Pill("passo %.2f m%s".format(pos.stepLengthM, if (pos.stepCalibrated) " ✓" else ""), if (pos.stepCalibrated) Neu.Ok else Neu.Muted)
+                if (vm.barometer.available) Pill("piano %+d · %+.1f m".format(pos.floor, pos.heightM), if (pos.floor != 0) Neu.Accent else Neu.Muted)
                 val rttCount = wifi.rtt.size
-                if (rttCount > 0) Pill("RTT $rttCount AP", Color(0xFF22D3EE))
+                if (rttCount > 0) Pill("RTT $rttCount AP", Neu.Accent)
                 if (tracker != null) {
                     val torch by tracker.torchOn.collectAsStateWithLifecycle()
                     var mode by remember(tracker) { mutableStateOf(tracker.torchMode) }
-                    Pill("🔦 " + when (mode) { TorchMode.AUTO -> if (torch) "auto · accesa" else "auto"; TorchMode.ON -> "accesa"; TorchMode.OFF -> "spenta" },
-                        if (torch) Color(0xFFFACC15) else SInk,
+                    Pill("torcia " + when (mode) { TorchMode.AUTO -> if (torch) "auto · accesa" else "auto"; TorchMode.ON -> "accesa"; TorchMode.OFF -> "spenta" },
+                        if (torch) Neu.Warn else Neu.Ink, icon = Ico.Torch,
                         onClick = { mode = when (mode) { TorchMode.AUTO -> TorchMode.ON; TorchMode.ON -> TorchMode.OFF; TorchMode.OFF -> TorchMode.AUTO }; tracker.torchMode = mode })
                 }
-                if (arSupported && camOk) Pill(if (useAr) "Spegni AR" else "Accendi AR", SInk, onClick = { useAr = !useAr })
+              }
+                if (arSupported && camOk) Pill(if (useAr) "Spegni AR" else "Accendi AR", Neu.Ink, onClick = { useAr = !useAr })
             }
         }
         val warn = when {
@@ -178,13 +190,13 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 "AR perso (${arReason(info.arFailure)}): uso i passi. Correggi la posizione quando arrivi in un punto che riconosci."
             else -> null
         }
-        warn?.let { Banner(it, Color(0xFF3A3316), Color(0xFFFEF08A)) }
+        warn?.let { Banner(it, Color(0xFFFEF3C7), Neu.Warn) }
         if (correcting && resumed) Banner("Rilievo ripreso. Vai al punto dove avevi finito (cerchio bianco) e premi Annulla, " +
-            "oppure tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFF123A2C), Color(0xFFA7F3D0))
-        else if (correcting) Banner("Tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFF123A2C), Color(0xFFA7F3D0))
-        net.error?.let { Banner(it, Color(0xFF3A1E24), Color(0xFFFECACA)) }
+            "oppure tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFFD1FAE5), Color(0xFF065F46))
+        else if (correcting) Banner("Tocca sulla mappa il punto in cui ti trovi ora.", Color(0xFFD1FAE5), Color(0xFF065F46))
+        net.error?.let { Banner(it, Color(0xFFFEE2E2), Color(0xFF7F1D1D)) }
         val speed = remember(pos.pathVersion) { recentSpeed(vm) }
-        if (info.active && speed > 0.8f) Banner("Rallenta: ~%.1f m/s. Il segnale si aggiorna ogni ~2,5 s.".format(speed), Color(0xFF3A1E24), Color(0xFFFECACA))
+        if (info.active && speed > 0.8f) Banner("Rallenta: ~%.1f m/s. Il segnale si aggiorna ogni ~2,5 s.".format(speed), Color(0xFFFEE2E2), Color(0xFF7F1D1D))
 
         // ---- nome del rilievo appena salvato
         val just by vm.justSaved.collectAsStateWithLifecycle()
@@ -195,7 +207,7 @@ fun SurveyScreen(vm: MeasureViewModel) {
                 title = { Text("Rilievo salvato") },
                 text = {
                     Column {
-                        Text("%.1f m · %d misure · %d AP".format(m.distanceM, m.linkCount, m.apCount), color = SMuted, fontSize = 13.sp)
+                        Text("%.1f m · %d misure · %d AP".format(m.distanceM, m.linkCount, m.apCount), color = Neu.Muted, fontSize = 13.sp)
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(name, { name = it }, label = { Text("Nome") }, singleLine = true)
                     }
@@ -206,10 +218,9 @@ fun SurveyScreen(vm: MeasureViewModel) {
         }
 
         // ---- mappa
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = !showHeat, onClick = { showHeat = false }, label = { Text("Percorso") })
-            FilterChip(selected = showHeat, onClick = { showHeat = true }, label = { Text("Mappa di calore") })
-            if (showHeat) heat?.let { Text("misurato %d%%".format((it.coverage * 100).toInt()), color = SMuted, fontSize = 12.sp) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            NeuTabs(listOf("Percorso", "Mappa di calore"), if (showHeat) 1 else 0, { showHeat = it == 1 }, Modifier.weight(1f))
+            if (showHeat) heat?.let { MonoText("misurato %d%%".format((it.coverage * 100).toInt()), Neu.Accent) }
         }
         SurveyMap(vm, pos.pathVersion, info.version, correcting, if (showHeat) heat else null, livePlan, Modifier.weight(1f)) { x, y ->
             vm.correctTo(x, y); correcting = false; resumed = false
@@ -217,12 +228,14 @@ fun SurveyScreen(vm: MeasureViewModel) {
         if (showHeat) HeatLegend()
 
         // ---- comandi durante il rilievo: segnare un AP, prova di velocità
-        if (info.active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (info.active) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             var apMenu by remember { mutableStateOf(false) }
             Box(Modifier.weight(1f)) {
-                OutlinedButton(onClick = { apMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("📍 AP qui") }
+                NeuButton(onClick = { apMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Ico.Pin, null, Modifier.size(18.dp), tint = Neu.Accent); Text("AP qui", fontSize = 13.sp, maxLines = 1)
+                }
                 DropdownMenu(expanded = apMenu, onDismissRequest = { apMenu = false }) {
-                    Text("Quale AP è qui vicino?", color = SMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                    Text("Quale AP è qui vicino?", color = Neu.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                     val l = wifi.link
                     if (l != null) DropdownMenuItem(text = { Text("● ${l.ssid} (connesso, ${bandOf(l.frequencyMhz)})") },
                         onClick = { vm.markApHere(l.bssid, l.ssid); apMenu = false })
@@ -231,12 +244,13 @@ fun SurveyScreen(vm: MeasureViewModel) {
                         onClick = { vm.markApHere(ap.bssid, ap.ssid); apMenu = false })
                 }
             }
-            OutlinedButton(onClick = { vm.speedTester.download() }, enabled = !net.downloading, modifier = Modifier.weight(1f)) {
+            NeuButton(onClick = { vm.speedTester.download() }, enabled = !net.downloading, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Icon(Ico.Bolt, null, Modifier.size(18.dp), tint = Neu.Warn)
                 Text(when {
                     net.downloading -> net.downloadProgressMbps?.let { "%.0f Mbit/s…".format(it) } ?: "Misuro…"
-                    net.lastMbps != null -> "⚡ Velocità qui (%.0f)".format(net.lastMbps)
-                    else -> "⚡ Velocità qui"
-                }, maxLines = 1)
+                    net.lastMbps != null -> "Velocità qui (%.0f)".format(net.lastMbps)
+                    else -> "Velocità qui"
+                }, fontSize = 13.sp, maxLines = 1, softWrap = false)
             }
         }
 
@@ -246,15 +260,15 @@ fun SurveyScreen(vm: MeasureViewModel) {
         // tre pulsanti della stessa altezza, testo sempre su una riga
         val btn = Modifier.height(48.dp)
         val pad = PaddingValues(horizontal = 6.dp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            Button(onClick = { if (info.active) vm.toggleSurvey() else newSurvey = true }, modifier = btn.weight(1.4f), contentPadding = pad) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+            LiquidButton(onClick = { if (info.active) vm.toggleSurvey() else newSurvey = true }, modifier = btn.weight(1.4f), contentPadding = pad) {
                 Text(if (info.active) "Ferma" else "Nuovo rilievo", maxLines = 1, softWrap = false)
             }
-            OutlinedButton(onClick = { correcting = !correcting; resumed = false }, enabled = info.active, modifier = btn.weight(1f), contentPadding = pad) {
+            NeuButton(onClick = { correcting = !correcting; resumed = false }, enabled = info.active, modifier = btn.weight(1f), contentPadding = pad) {
                 Text(if (correcting) "Annulla" else "Correggi", maxLines = 1, softWrap = false)
             }
             val saved by vm.saved.collectAsStateWithLifecycle()
-            OutlinedButton(onClick = { vm.openSaved.value = saved.firstOrNull()?.id }, modifier = btn.weight(0.8f), contentPadding = pad,
+            NeuButton(onClick = { vm.openSaved.value = saved.firstOrNull()?.id }, modifier = btn.weight(0.8f), contentPadding = pad,
                 enabled = saved.isNotEmpty() && !info.active) { Text("Apri", maxLines = 1, softWrap = false) }
         }
     }
@@ -263,10 +277,10 @@ fun SurveyScreen(vm: MeasureViewModel) {
 private val planImages = java.util.WeakHashMap<Bitmap, ImageBitmap>()
 
 fun latencyColor(ms: Float?): Color = when {
-    ms == null -> Color(0xFFEF4444)
-    ms < 10 -> Color(0xFF34D399)
-    ms < 30 -> Color(0xFFFACC15)
-    else -> Color(0xFFFB923C)
+    ms == null -> Neu.Bad
+    ms < 10 -> Neu.Ok
+    ms < 30 -> Neu.Warn
+    else -> Color(0xFFC2410C)
 }
 
 private fun recentSpeed(vm: MeasureViewModel): Float {
@@ -296,7 +310,7 @@ private fun SurveyMap(
     var view by remember { mutableStateOf(MapView(0f, 0f, 1f)) }
     val pathCacheRef = remember { arrayOfNulls<PathCache>(1) }   // non è uno stato: scriverlo mentre si disegna non deve ridisegnare
     Canvas(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1D31))
+        modifier.fillMaxWidth().neuInset(Neu.Btn).clip(Neu.Btn)
             .pointerInput(correcting) {
                 if (correcting) detectTapGestures { o -> val v = view; onTap((o.x - v.ox) / v.k, (o.y - v.oy) / v.k) }
             },
@@ -318,8 +332,8 @@ private fun SurveyMap(
         // griglia di 1 m
         val gx0 = kotlin.math.floor((-v.ox) / k).toInt(); val gx1 = kotlin.math.ceil((size.width - v.ox) / k).toInt()
         val gy0 = kotlin.math.floor((-v.oy) / k).toInt(); val gy1 = kotlin.math.ceil((size.height - v.oy) / k).toInt()
-        for (gx in gx0..gx1) drawLine(SLine.copy(alpha = .5f), s(gx.toFloat(), gy0.toFloat()), s(gx.toFloat(), gy1.toFloat()), 1f)
-        for (gy in gy0..gy1) drawLine(SLine.copy(alpha = .5f), s(gx0.toFloat(), gy.toFloat()), s(gx1.toFloat(), gy.toFloat()), 1f)
+        for (gx in gx0..gx1) drawLine(Neu.Outline.copy(alpha = .7f), s(gx.toFloat(), gy0.toFloat()), s(gx.toFloat(), gy1.toFloat()), 1f)
+        for (gy in gy0..gy1) drawLine(Neu.Outline.copy(alpha = .7f), s(gx0.toFloat(), gy.toFloat()), s(gx1.toFloat(), gy.toFloat()), 1f)
 
         // pianta (se il rilievo ripreso ne ha una), sotto a tutto
         plan?.let { (bmp, p) ->
@@ -339,7 +353,7 @@ private fun SurveyMap(
                 dstSize = IntSize((h.cols * h.cell * k).toInt(), (h.rows * h.cell * k).toInt()),
                 alpha = 0.85f, filterQuality = FilterQuality.Low)
         }
-        // percorso (tratteggio giallo dove la posizione veniva dai soli passi)
+        // percorso (viola dove la posizione veniva dai soli passi)
         // Percorso e misure già fatti stanno in un'immagine ridisegnata solo quando cambia la vista, arriva una
         // correzione o si attiva il calore; a ogni fotogramma si disegna solo la coda nuova. Così la mappa resta
         // fluida anche dopo un rilievo di 30 minuti (decine di migliaia di punti).
@@ -347,59 +361,68 @@ private fun SurveyMap(
         val heatOn = heat != null
         var cache = pathCacheRef[0]
         if (cache == null || cache.k != v.k || cache.ox != v.ox || cache.oy != v.oy || cache.w != size.width.toInt() ||
-            cache.h != size.height.toInt() || cache.rewrite != rewrite || cache.heatOn != heatOn ||
+            cache.h != size.height.toInt() || cache.rewrite != rewrite || cache.heatOn != heatOn || vm.survey.rooms.samples.size - cache.roomsUpto > 300 ||
             path.size < cache.pathUpto || path.size - cache.pathUpto > 400 || vm.survey.link.size - cache.linkUpto > 40
         ) {
             cache = buildPathCache(vm, path, v, size.width.toInt(), size.height.toInt(), rewrite, heatOn)
             pathCacheRef[0] = cache
         }
-        // bozza della pianta: muri riconosciuti dall'AR, sotto al percorso
-        for (w in vm.survey.walls.values) drawLine(Color(0xFFB8C4D6), s(w.x1, w.y1), s(w.x2, w.y2), 7f, cap = StrokeCap.Round)
         drawImage(cache.image)
         // coda: dall'ultimo punto nell'immagine a oggi
         for (i in maxOf(1, cache.pathUpto) until path.size) {
             val pa = path[i - 1]; val pb = path[i]
             if (pb.t - pa.t > SurveyStore.GAP_MS) continue
-            drawLine(if (pb.source == PosSource.STEPS) Color(0x99FACC15) else Color(0x55FFFFFF), s(pa.x, pa.y), s(pb.x, pb.y), 3f)
+            drawLine(if (pb.source == PosSource.STEPS) PATH_STEPS else PATH_AR, s(pa.x, pa.y), s(pb.x, pb.y), 5f)
         }
         val link = vm.survey.link
         for (i in cache.linkUpto until link.size) {
             val m = link[i]
             val p = vm.engine.positionAt(m.t) ?: continue
-            if (heatOn) drawCircle(Color.White.copy(alpha = .6f), radius = 3.5f, center = s(p.x, p.y))
+            if (heatOn) drawCircle(PATH_AR, radius = 3.5f, center = s(p.x, p.y))
             else drawCircle(Color(heatColor(m.rssi.toFloat())), radius = 9f, center = s(p.x, p.y))
         }
         // AP segnati
         for (m in vm.survey.marks) {
             val p = if (m.x != null && m.y != null) Offset(m.x, m.y) else vm.engine.positionAt(m.t)?.let { Offset(it.x, it.y) } ?: continue
             val o = s(p.x, p.y)
-            drawCircle(Color(0xFF22D3EE), radius = 13f, center = o)
-            drawCircle(SNavy, radius = 13f, center = o, style = Stroke(4f))
-            drawCircle(SNavy, radius = 4f, center = o)
+            drawCircle(Neu.Accent.copy(alpha = .25f), radius = 24f, center = o)
+            drawCircle(Neu.Accent, radius = 14f, center = o)
+            drawCircle(Color.White, radius = 14f, center = o, style = Stroke(4f))
         }
         // partenza
-        path.firstOrNull()?.let { val o = s(it.x, it.y); drawRect(Color.White, Offset(o.x - 9, o.y - 9), Size(18f, 18f), style = Stroke(4f)) }
+        path.firstOrNull()?.let { val o = s(it.x, it.y); drawRect(Neu.Ink, Offset(o.x - 9, o.y - 9), Size(18f, 18f), style = Stroke(4f)) }
         // posizione attuale e incertezza
         val c = s(pos.x, pos.y)
-        drawCircle(Color.White.copy(alpha = .12f), radius = max(pos.uncertaintyM * k, 14f), center = c)
-        drawCircle(Color.White, radius = 12f, center = c)
-        drawCircle(SNavy, radius = 12f, center = c, style = Stroke(5f))
+        drawCircle(Neu.Primary.copy(alpha = .22f), radius = max(pos.uncertaintyM * k, 26f), center = c)
+        drawCircle(Neu.Primary, radius = max(pos.uncertaintyM * k, 26f), center = c, style = Stroke(2f))
+        drawCircle(Color.White, radius = 14f, center = c)
+        drawCircle(Neu.Ink, radius = 14f, center = c, style = Stroke(5f))
         // scala
-        drawLine(SMuted, Offset(16f, size.height - 18f), Offset(16f + k, size.height - 18f), 4f)
+        drawLine(Neu.Ink, Offset(36f, size.height - 34f), Offset(36f + k, size.height - 34f), 4f)
+        drawContext.canvas.nativeCanvas.drawText("1 m", 36f, size.height - 46f, scalePaint)
     }
 }
 
+private val scalePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Neu.Ink.toArgb(); textSize = 32f }
+
+/** Percorso: ardesia con l'AR, viola dove la posizione viene dai soli passi. */
+private val PATH_AR = Neu.Ink.copy(alpha = .6f)
+private val PATH_STEPS = Neu.Steps.copy(alpha = .85f)
+
 private class PathCache(
     val image: ImageBitmap, val k: Float, val ox: Float, val oy: Float, val w: Int, val h: Int,
-    val rewrite: Int, val heatOn: Boolean, val pathUpto: Int, val linkUpto: Int,
+    val rewrite: Int, val heatOn: Boolean, val pathUpto: Int, val linkUpto: Int, val roomsUpto: Int,
 )
 
 /** Disegna percorso e misure in un'immagine grande quanto la mappa (si salta ciò che dista meno di 2 px). */
 private fun buildPathCache(vm: MeasureViewModel, path: List<PathPoint>, v: MapView, w: Int, h: Int, rewrite: Int, heatOn: Boolean): PathCache {
     val bmp = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(bmp)
+    // scansione degli ambienti, sotto al percorso
+    val roomsUpto = vm.survey.rooms.samples.size
+    vm.survey.roomCells()?.let { ReportRenderer.drawRooms(c, it.cleaned(path), v.k, { x -> x * v.k + v.ox }, { y -> y * v.k + v.oy }, 1f, fillFloor = !heatOn) }
     val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE; strokeWidth = 3f
+        style = android.graphics.Paint.Style.STROKE; strokeWidth = 5f
         strokeJoin = android.graphics.Paint.Join.ROUND; strokeCap = android.graphics.Paint.Cap.ROUND
     }
     val arPath = android.graphics.Path(); val stepPath = android.graphics.Path()
@@ -417,16 +440,16 @@ private fun buildPathCache(vm: MeasureViewModel, path: List<PathPoint>, v: MapVi
         }
     }
     path.lastOrNull()?.let { b -> val a = last; if (a != null && b !== a && b.t - a.t <= SurveyStore.GAP_MS) (if (b.source == PosSource.STEPS) stepPath else arPath).lineTo(sx(b.x), sy(b.y)) }
-    pen.color = 0x55FFFFFF; c.drawPath(arPath, pen)
-    pen.color = 0x99FACC15.toInt(); c.drawPath(stepPath, pen)
+    pen.color = PATH_AR.toArgb(); c.drawPath(arPath, pen)
+    pen.color = PATH_STEPS.toArgb(); c.drawPath(stepPath, pen)
     val dot = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     val link = vm.survey.link
     for (m in link) {
         val p = vm.engine.positionAt(m.t) ?: continue
-        if (heatOn) { dot.color = 0x99FFFFFF.toInt(); c.drawCircle(sx(p.x), sy(p.y), 3.5f, dot) }
+        if (heatOn) { dot.color = PATH_AR.toArgb(); c.drawCircle(sx(p.x), sy(p.y), 3.5f, dot) }
         else { dot.color = heatColor(m.rssi.toFloat()); c.drawCircle(sx(p.x), sy(p.y), 9f, dot) }
     }
-    return PathCache(bmp.asImageBitmap(), v.k, v.ox, v.oy, w, h, rewrite, heatOn, path.size, link.size)
+    return PathCache(bmp.asImageBitmap(), v.k, v.ox, v.oy, w, h, rewrite, heatOn, path.size, link.size, roomsUpto)
 }
 
 /** Mappa di calore pronta da disegnare: 1 pixel = 1 cella. */
@@ -459,34 +482,36 @@ fun heatColor(dbm: Float): Int {
 
 val HEAT_STOPS = floatArrayOf(-90f, -80f, -70f, -60f, -45f, -30f)
 val HEAT_COLORS = intArrayOf(
-    0xFFEF4444.toInt(), 0xFFFB923C.toInt(), 0xFFFACC15.toInt(),
-    0xFFA3E635.toInt(), 0xFF34D399.toInt(), 0xFF22D3EE.toInt(),
+    0xFFDC2626.toInt(), 0xFFEA580C.toInt(), 0xFFE0A800.toInt(),
+    0xFF65A30D.toInt(), 0xFF059669.toInt(), 0xFF0284C7.toInt(),
 )
 
 @Composable
 private fun HeatLegend() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("−90", color = SMuted, fontSize = 11.sp)
+        MonoText("−90", Neu.Bad)
         Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(
             androidx.compose.ui.graphics.Brush.horizontalGradient(HEAT_COLORS.map { Color(it) })))
-        Text("−30 dBm", color = SMuted, fontSize = 11.sp)
-        Text("vuoto = non misurato", color = SMuted, fontSize = 11.sp)
+        MonoText("−30 dBm", Neu.Accent)
     }
 }
 
 private data class MapView(val ox: Float, val oy: Float, val k: Float)
 
+/** Pillola di vetro sopra l'anteprima della fotocamera. */
 @Composable
-private fun Pill(text: String, color: Color, onClick: (() -> Unit)? = null) {
-    val m = Modifier.background(Color(0xE60B1726), RoundedCornerShape(99.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
-    if (onClick != null) {
-        Box(Modifier.clip(RoundedCornerShape(99.dp)).then(Modifier.pointerInput(Unit) { detectTapGestures { onClick() } }).then(m)) {
-            Text(text, color = color, fontSize = 12.sp)
-        }
-    } else Box(m) { Text(text, color = color, fontSize = 12.sp) }
+private fun Pill(text: String, color: Color, icon: ImageVector? = null, onClick: (() -> Unit)? = null) {
+    Row(
+        Modifier.clip(CircleShape).background(Color(0xE6E8EEF2)).then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 10.dp, vertical = if (onClick != null) 9.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        icon?.let { Icon(it, null, Modifier.size(15.dp), tint = color) }
+        Text(text, color = color, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+    }
 }
 
 @Composable
 private fun Banner(text: String, bg: Color, fg: Color) {
-    Text(text, color = fg, fontSize = 12.5.sp, modifier = Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).padding(10.dp))
+    Text(text, color = fg, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.fillMaxWidth().background(bg, RoundedCornerShape(12.dp)).padding(10.dp))
 }

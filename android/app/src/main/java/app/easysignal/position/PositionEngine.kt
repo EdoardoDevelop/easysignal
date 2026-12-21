@@ -67,6 +67,8 @@ class PositionEngine {
     private var anchorIndex = 0                // inizio del tratto dall'ultimo punto sicuro
     private var driftM = 0f                    // metri fatti con i soli passi dall'ultimo punto sicuro
     private var version = 0
+    /** Cambia quando il percorso già fatto viene riscritto (correzione, ripresa, nuovo rilievo). */
+    val rewrites get() = version
     private var lastArT = 0L                   // ultimo fotogramma AR usato (per riconoscere i salti)
     private var lastArX = 0f
     private var lastArY = 0f
